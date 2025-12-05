@@ -34,6 +34,8 @@ namespace prototype3.Controllers
         [HttpPost("search")]
         public async Task<IActionResult> Search([FromBody] OpenSearchSearchRequest request)
         {
+            request.Index = "idigbio-3.1.0";
+            
             if (string.IsNullOrWhiteSpace(request.Index))
             {
                 return BadRequest("Index is required.");

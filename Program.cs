@@ -2,7 +2,6 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using prototype3.Data;
 using prototype3.Controllers;
-using prototype2.Controllers;
 
 var builder = WebApplication.CreateBuilder(args);
 

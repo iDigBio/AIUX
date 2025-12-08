@@ -3,7 +3,8 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
-using prototype3.Models;   // <- for GeoHexSearchRequest
+using Microsoft.Extensions.Options;
+using prototype3.Models;
 
 namespace prototype3.Controllers
 {
@@ -12,13 +13,15 @@ namespace prototype3.Controllers
     public class GeoHexSearchController : ControllerBase
     {
         private readonly HttpClient _httpClient;
+        private readonly OpenSearchSettings _settings;
         private readonly JsonSerializerOptions _jsonOptions;
 
-        public GeoHexSearchController(HttpClient httpClient)
+        public GeoHexSearchController(HttpClient httpClient, IOptions<OpenSearchSettings> settings)
         {
             _httpClient = httpClient;
+            _settings = settings.Value;
 
-            _httpClient.BaseAddress = new Uri("http://10.13.44.83:9200/"); 
+            _httpClient.BaseAddress = new Uri(_settings.BaseUrl);
 
             _jsonOptions = new JsonSerializerOptions
             {
@@ -27,20 +30,9 @@ namespace prototype3.Controllers
             };
         }
 
-        /// <summary>
-        /// GET api/geohexsearch/{index}
-        ///
-        /// Query parameters:
-        ///   q           = query_string query (default "*")
-        ///   geoField    = geo field (default "location")
-        ///   precision   = H3 precision 0–15 (default 2)
-        ///
-        /// Optional bounding box (all 4 must be present to apply):
-        ///   lat1, lon1, lat2, lon2
-        /// </summary>
-        [HttpGet("{index}")]
+        // GET api/geohexsearch?q=...&geoField=...&precision=...&lat1=...&lon1=...&lat2=...&lon2=...
+        [HttpGet]
         public async Task<IActionResult> SearchWithGeoHex(
-            string index,
             [FromQuery(Name = "q")] string? query = null,
             [FromQuery] string geoField = "geopoint",
             [FromQuery] int? precision = null,
@@ -49,76 +41,46 @@ namespace prototype3.Controllers
             [FromQuery] double? lat2 = null,
             [FromQuery] double? lon2 = null)
         {
+            var index = _settings.GeoIndex;
             if (string.IsNullOrWhiteSpace(index))
-                return BadRequest("Index is required.");
+                return StatusCode(500, "OpenSearch:GeoIndex is not configured in appsettings.json.");
 
             var searchBody = BuildSearchBody(
-                query,
-                geoField,
-                precision,
+                query, geoField, precision,
                 lat1, lon1, lat2, lon2,
-                out string? validationError
-            );
+                out string? validationError);
 
             if (validationError != null)
                 return BadRequest(validationError);
 
-            var url = $"{index}/_search";
-
-            HttpResponseMessage response;
-            try
-            {
-                response = await _httpClient.PostAsJsonAsync(url, searchBody, _jsonOptions);
-            }
-            catch (Exception ex)
-            {
-                return StatusCode(502, new
-                {
-                    error = "Failed to reach OpenSearch cluster.",
-                    details = ex.Message
-                });
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                var errorText = await response.Content.ReadAsStringAsync();
-                return StatusCode((int)response.StatusCode, new
-                {
-                    error = "OpenSearch returned an error.",
-                    statusCode = (int)response.StatusCode,
-                    body = errorText
-                });
-            }
-
-            var rawJson = await response.Content.ReadAsStringAsync();
-            return Content(rawJson, "application/json");
+            return await ExecuteSearch(index, searchBody);
         }
 
-        /// <summary>
-        /// POST api/geohexsearch/search
-        /// Body: GeoHexSearchRequest (JSON)
-        ///
-        /// Same behavior as the GET method, but index and parameters
-        /// are supplied via JSON like the OpenSearchController.
-        /// </summary>
+        // POST api/geohexsearch/search
         [HttpPost("search")]
         public async Task<IActionResult> SearchWithGeoHexPost([FromBody] GeoHexSearchRequest request)
         {
-            if (string.IsNullOrWhiteSpace(request.Index))
-                return BadRequest("Index is required.");
+            var index = _settings.GeoIndex;
+            if (string.IsNullOrWhiteSpace(index))
+                return StatusCode(500, "OpenSearch:GeoIndex is not configured in appsettings.json.");
 
             var searchBody = BuildSearchBody(
                 request.Query,
                 request.GeoField,
                 request.Precision,
-                request.Lat1, request.Lon1, request.Lat2, request.Lon2,
-                out string? validationError
-            );
+                request.Lat1, request.Lon1,
+                request.Lat2, request.Lon2,
+                out string? validationError);
 
             if (validationError != null)
                 return BadRequest(validationError);
 
-            var url = $"{request.Index}/_search";
+            return await ExecuteSearch(index, searchBody);
+        }
+
+        private async Task<IActionResult> ExecuteSearch(string index, object searchBody)
+        {
+            var url = _settings.GeoIndex + "/_search";
 
             HttpResponseMessage response;
             try
@@ -149,10 +111,6 @@ namespace prototype3.Controllers
             return Content(rawJson, "application/json");
         }
 
-        /// <summary>
-        /// Shared logic to build the OpenSearch request body (query + H3 agg).
-        /// Returns validationError != null if parameters are invalid.
-        /// </summary>
         private object BuildSearchBody(
             string? query,
             string geoField,
@@ -163,17 +121,14 @@ namespace prototype3.Controllers
         {
             validationError = null;
 
-            // H3 precision 0–15, default 2
             var prec = precision ?? 2;
             if (prec < 0) prec = 0;
             if (prec > 15) prec = 15;
 
             var q = string.IsNullOrWhiteSpace(query) ? "*" : query;
 
-            // Bounding box validation
             bool anyBBoxParam =
                 lat1.HasValue || lon1.HasValue || lat2.HasValue || lon2.HasValue;
-
             bool allBBoxParams =
                 lat1.HasValue && lon1.HasValue && lat2.HasValue && lon2.HasValue;
 
@@ -184,7 +139,6 @@ namespace prototype3.Controllers
                 return new { };
             }
 
-            // Base must clause: query_string
             var mustQuery = new
             {
                 query_string = new
@@ -219,7 +173,6 @@ namespace prototype3.Controllers
             }
 
             object queryBody;
-
             if (filters.Count == 0)
             {
                 queryBody = new
@@ -242,8 +195,7 @@ namespace prototype3.Controllers
                 };
             }
 
-            // Final search body
-            var searchBody = new
+            return new
             {
                 size = 0,
                 query = queryBody,
@@ -259,8 +211,6 @@ namespace prototype3.Controllers
                     }
                 }
             };
-
-            return searchBody;
         }
     }
 }

@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using prototype3.Models;
 
 namespace prototype3.Controllers
@@ -12,18 +13,17 @@ namespace prototype3.Controllers
     public class OpenSearchController : ControllerBase
     {
         private readonly HttpClient _httpClient;
+        private readonly OpenSearchSettings _settings;
         private readonly JsonSerializerOptions _jsonOptions;
 
-        public OpenSearchController(HttpClient httpClient)
+        public OpenSearchController(HttpClient httpClient, IOptions<OpenSearchSettings> settings)
         {
-            // HttpClient should be configured with BaseAddress pointing at your OpenSearch node
-            // e.g. http://opensearch-node:9200/
-
+            _httpClient = httpClient;
+            _settings = settings.Value;
             HttpClient hc = new HttpClient();
-            hc.BaseAddress = new Uri("http://10.13.44.83:9200/");
+            hc.BaseAddress = new Uri(_settings.BaseUrl);
 
             _httpClient = hc;
-
             _jsonOptions = new JsonSerializerOptions
             {
                 PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -31,30 +31,14 @@ namespace prototype3.Controllers
             };
         }
 
-        /// <summary>
-        /// POST api/opensearch/search
-        /// Body: OpenSearchSearchRequest
-        /// </summary>
         [HttpPost("search")]
         public async Task<IActionResult> Search([FromBody] OpenSearchSearchRequest request)
         {
-            // Build a very basic OpenSearch query body. Replace with your own DSL as needed.
-            /*
-            var searchBody = new
-            {
-                from = 0,
-                size = 10,
-                query = new
-                {
-                    simple_query_string = new
-                    {
-                        query = string.IsNullOrWhiteSpace(request.Query) ? "*" : request.Query,
-                        default_operator = "and",
-                        fields = new[] { "title^3", "content", "*_text" }
-                    }
-                }
-            };
-            */
+            var index = _settings.SearchIndex;
+            if (string.IsNullOrWhiteSpace(index))
+                return StatusCode(500, "OpenSearch:SearchIndex is not configured in appsettings.json.");
+
+
             var searchBody = new
             {
                 from = 0,
@@ -68,7 +52,7 @@ namespace prototype3.Controllers
                 }
             };
 
-            var url = "idigbio-3.1.0/_search";
+            var url = _settings.SearchIndex + "/_search";
 
             HttpResponseMessage response;
             try
@@ -77,7 +61,6 @@ namespace prototype3.Controllers
             }
             catch (Exception ex)
             {
-                // Connection / DNS / network failure
                 return StatusCode(502, new
                 {
                     error = "Failed to reach OpenSearch cluster.",
@@ -96,16 +79,12 @@ namespace prototype3.Controllers
                 });
             }
 
-            // Deserialize into a typed response; MyDocument is your document type
             var searchResponse =
                 await response.Content.ReadFromJsonAsync<OpenSearchSearchResponse<object>>(_jsonOptions);
 
             if (searchResponse == null)
-            {
                 return StatusCode(500, new { error = "Unable to deserialize OpenSearch response." });
-            }
 
-            // Return JSON to client
             return Ok(searchResponse);
         }
     }

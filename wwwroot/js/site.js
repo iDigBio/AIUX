@@ -5,6 +5,58 @@ const map = new mapboxgl.Map({
     zoom: 9 // starting zoom
 });
 
+/**
+ * Given an array of { key, doc_count } objects where `key` is an H3 index,
+ * return:
+ *  - the overall bounding box (lat/lng)
+ *  - a dictionary of doc_count per km² for each H3 index
+ *
+ * @param {{ key: string, doc_count: number }[]} buckets
+ * @returns {{
+ *   bbox: { minLat: number, minLng: number, maxLat: number, maxLng: number } | null,
+ *   docsPerKm2ByIndex: Record<string, number>
+ * }}
+ */
+function getH3BoundingBoxAndDensityFromBuckets(buckets) {
+    if (!Array.isArray(buckets) || buckets.length === 0) {
+        return { bbox: null, docsPerKm2ByIndex: {} };
+    }
+
+    let minLat = Infinity;
+    let minLng = Infinity;
+    let maxLat = -Infinity;
+    let maxLng = -Infinity;
+
+    const docsPerKm2ByIndex = {};
+
+    for (const bucket of buckets) {
+        const h3Index = bucket.key;
+        const docCount = bucket.doc_count ?? 0;
+        if (!h3Index) continue; // skip malformed entries
+
+        // 1) Update bounding box using the hexagon’s vertices
+        const boundary = h3.cellToBoundary(h3Index); // [[lat, lng], ...]
+
+        for (const [lat, lng] of boundary) {
+            if (lat < minLat) minLat = lat;
+            if (lat > maxLat) maxLat = lat;
+            if (lng < minLng) minLng = lng;
+            if (lng > maxLng) maxLng = lng;
+        }
+
+        // 2) Get area (km²) and compute density (doc_count per km²)
+        const areaKm2 = h3.cellArea(h3Index, h3.UNITS.km2);
+        const density = areaKm2 > 0 ? docCount / areaKm2 : 0;
+
+        docsPerKm2ByIndex[h3Index] = density;
+    }
+
+    return {
+        bbox: { minLat, minLng, maxLat, maxLng },
+        docsPerKm2ByIndex,
+    };
+}
+
 function renderResults(data) {
     const hits = (data.hits && data.hits.hits) ? data.hits.hits : [];
 
@@ -105,10 +157,57 @@ async function queryrun(q) {
     }
 }
 
+
+async function queryrun2(q) {
+
+    const body = {
+        Query: q,
+        precision: 2
+    }
+
+    try {
+        const response = await fetch('/api/geohexsearch/search', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(body)
+        });
+
+        if (!response.ok) {
+            const errorText = await response.text();
+            statusDiv.innerHTML =
+                `<div class="alert alert-danger">
+                                OpenSearch error (HTTP ${response.status}):<br/>
+                                <pre>${escapeHtml(errorText)}</pre>
+                             </div>`;
+            return;
+        }
+
+        const data = await response.json();
+        const blah = getH3BoundingBoxAndDensityFromBuckets(data.aggregations.h3_grid.buckets);
+        console.log(blah);
+        renderResults(data);
+        statusDiv.innerHTML =
+            `<div class="alert alert-info">
+                            Took ${data.took} ms, total hits: ${data.hits?.total?.value ?? 0}
+                         </div>`;
+    } catch (err) {
+        /*
+        statusDiv.innerHTML =
+            `<div class="alert alert-danger">
+                            Request failed: ${escapeHtml(err.toString())}
+                         </div>`;
+                         */
+                        console.log(err);
+    }
+}
+
+
 $(document).ready(function () {
 
-    $("#btnSearch").click(function() {
-        queryrun($("#Query").val());
+    $("#btnSearch").click(function () {
+        queryrun2($("#Query").val());
 
     });
 });

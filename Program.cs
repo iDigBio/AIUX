@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using prototype3.Data;
 using prototype3.Controllers;
+using prototype3.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -14,6 +15,10 @@ builder.Services.AddDatabaseDeveloperPageExceptionFilter();
 builder.Services.AddDefaultIdentity<IdentityUser>(options => options.SignIn.RequireConfirmedAccount = true)
     .AddEntityFrameworkStores<ApplicationDbContext>();
 builder.Services.AddControllersWithViews();
+
+// Bind the "OpenSearch" section from appsettings.json
+builder.Services.Configure<OpenSearchSettings>(
+    builder.Configuration.GetSection("OpenSearch"));
 
 // Typed client for OpenSearchController
 builder.Services.AddHttpClient<OpenSearchController>(httpClient =>

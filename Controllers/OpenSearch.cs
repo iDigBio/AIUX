@@ -18,7 +18,11 @@ namespace prototype3.Controllers
         {
             // HttpClient should be configured with BaseAddress pointing at your OpenSearch node
             // e.g. http://opensearch-node:9200/
-            _httpClient = httpClient;
+
+            HttpClient hc = new HttpClient();
+            hc.BaseAddress = new Uri("http://10.13.44.83:9200/");
+
+            _httpClient = hc;
 
             _jsonOptions = new JsonSerializerOptions
             {
@@ -34,18 +38,12 @@ namespace prototype3.Controllers
         [HttpPost("search")]
         public async Task<IActionResult> Search([FromBody] OpenSearchSearchRequest request)
         {
-            request.Index = "idigbio-3.1.0";
-            
-            if (string.IsNullOrWhiteSpace(request.Index))
-            {
-                return BadRequest("Index is required.");
-            }
-
             // Build a very basic OpenSearch query body. Replace with your own DSL as needed.
+            /*
             var searchBody = new
             {
-                from = request.From,
-                size = request.Size,
+                from = 0,
+                size = 10,
                 query = new
                 {
                     simple_query_string = new
@@ -56,8 +54,21 @@ namespace prototype3.Controllers
                     }
                 }
             };
+            */
+            var searchBody = new
+            {
+                from = 0,
+                size = 10,
+                query = new
+                {
+                    simple_query_string = new
+                    {
+                        query = string.IsNullOrWhiteSpace(request.Query) ? "*" : request.Query
+                    }
+                }
+            };
 
-            var url = $"{request.Index}/_search";
+            var url = "idigbio-3.1.0/_search";
 
             HttpResponseMessage response;
             try

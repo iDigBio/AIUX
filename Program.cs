@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using prototype3.Data;
 using prototype3.Controllers;
+using prototype2.Controllers;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,10 +17,19 @@ builder.Services.AddDefaultIdentity<IdentityUser>(options => options.SignIn.Requ
 builder.Services.AddControllersWithViews();
 
 // Typed client for OpenSearchController
-builder.Services.AddHttpClient<OpenSearchController>(client =>
+builder.Services.AddHttpClient<OpenSearchController>(httpClient =>
 {
     // Base URL of your OpenSearch 3 node or load balancer
-    client.BaseAddress = new Uri("http://10.13.44.83:9200/");
+    httpClient.BaseAddress = new Uri("http://10.13.44.83:9200/");
+    // Add auth headers here if needed:
+    // client.DefaultRequestHeaders.Authorization =
+    //     new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("user:pass")));
+});
+// Typed client for OpenSearchController
+builder.Services.AddHttpClient<GeoHexSearchController>(httpClient =>
+{
+    // Base URL of your OpenSearch 3 node or load balancer
+    httpClient.BaseAddress = new Uri("http://10.13.44.83:9200/");
     // Add auth headers here if needed:
     // client.DefaultRequestHeaders.Authorization =
     //     new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes("user:pass")));

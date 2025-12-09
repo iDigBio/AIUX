@@ -5,21 +5,166 @@ const map = new mapboxgl.Map({
     zoom: 9 // starting zoom
 });
 
+
+var geojson = JSON.parse('{ "type":"FeatureCollection","features":[] }');
+var fillPaint = JSON.parse('{ "type":"FeatureCollection","features":[] }');
+var maxDensity;
+
+map.on('load', function () {
+
+
+    map.addSource('h3-cells', {
+        type: 'geojson',
+        data: geojson,
+    });
+
+    /*
+        let fillPaint;
+    
+        if (maxDensity > 0) {
+            const logMax = Math.log10(maxDensity);
+    
+            // Logarithmic scale: log10(density) / log10(maxDensity) -> [0, 1]
+            fillPaint = {
+                'fill-color': [
+                    'interpolate',
+                    ['linear'],
+                    [
+                        '/',
+                        [
+                            'log10',
+                            [
+                                'max',
+                                1, // avoid log10(0) / log10(negative)
+                                ['get', 'docs_per_km2']
+                            ]
+                        ],
+                        logMax
+                    ],
+                    // value 0  -> low density color
+                    0, '#f1eef6',
+                    // value 1  -> high density color (at maxDensity)
+                    1, '#0570b0'
+                ],
+                'fill-opacity': 0.6,
+            };
+        } else {
+            // Fallback if everything is zero
+            fillPaint = {
+                'fill-color': '#f1eef6',
+                'fill-opacity': 0.3,
+            };
+        }
+    
+        map.addLayer({
+            id: 'h3-fill',
+            type: 'fill',
+            source: 'h3-cells',
+            filter: ['==', ['get', 'kind'], 'cell'],
+            paint: fillPaint,
+        });
+        */
+
+    map.addLayer({
+        "id": "h3-cells-fill-layer",
+        "type": "fill",
+        "interactive": false,
+        "source": "h3-cells",
+        "paint": {
+            'fill-color': {
+                property: 'docs_per_km2_key',
+                stops: [
+                    [0, '#ffffff'],
+                    [1, '#ffffcc'],
+                    [2, '#ffeda0'],
+                    [3, '#fed976'],
+                    [4, '#feb24c'],
+                    [5, '#fd8d3c'],
+                    [6, '#fc4e2a'],
+                    [7, '#e31a1c'],
+                    [8, '#bd0026'],
+                    [9, '#800026']
+                ]
+            },
+            'fill-outline-color': 'rgba(0,0,0,0)',
+            'fill-opacity': 0.6
+        }
+    });
+
+});
+
+function normalizeRingAcrossAntimeridian(ring) {
+    if (!ring || ring.length === 0) return ring;
+
+    const unwrapped = [];
+    let [prevLon, prevLat] = ring[0];
+    unwrapped.push([prevLon, prevLat]);
+
+    for (let i = 1; i < ring.length; i++) {
+        let [lon, lat] = ring[i];
+        let delta = lon - prevLon;
+
+        if (delta > 180) {
+            lon -= 360;
+        } else if (delta < -180) {
+            lon += 360;
+        }
+
+        unwrapped.push([lon, lat]);
+        prevLon = lon;
+    }
+
+    // Recentre toward [-180, 180]
+    const meanLon =
+        unwrapped.reduce((sum, coord) => sum + coord[0], 0) / unwrapped.length;
+
+    let shift = 0;
+    if (meanLon > 180) shift = -360;
+    else if (meanLon < -180) shift = 360;
+
+    if (shift !== 0) {
+        for (const coord of unwrapped) {
+            coord[0] += shift;
+        }
+    }
+
+    // Close ring
+    unwrapped.push([...unwrapped[0]]);
+    return unwrapped;
+}
+
 /**
- * Build a GeoJSON FeatureCollection from H3 buckets suitable for Mapbox GL JS.
- *
- * Features:
- *  - H3 hex polygons, with properties:
- *      - h3_index
- *      - doc_count
- *      - docs_per_km2
- *  - Optional bbox polygon feature
- *  - Optional center point feature
- *
- * @param {{ key: string, doc_count: number }[]} buckets
- * @returns {GeoJSON.FeatureCollection}
+ * Map docs_per_km2 density -> integer bucket 0..9 using a log scale
  */
-function buildH3GeoJsonFromBuckets(blah, buckets) {
+function densityToKey(density, maxDensity) {
+    if (!maxDensity || maxDensity <= 0) return 0;
+    if (!density || density <= 0) return 0;
+
+    // Logarithmic normalization: log10(d+1) / log10(max+1) -> [0,1]
+    const norm = Math.log10(density + 1) / Math.log10(maxDensity + 1);
+    let k = Math.floor(norm * 9); // 0..9
+    if (k < 0) k = 0;
+    if (k > 9) k = 9;
+    return k;
+}
+
+function fix(colorarray) {
+    var newcolors = colorarray;
+    var len = newcolors.length;
+    for (var i = 0; i < len; i++) {
+        newcolors[i] = Math.ceil(newcolors[i]);
+    }
+    colors = newcolors.filter(distinct);
+}
+
+function buildH3GeoJsonFromBuckets(data, buckets) {
+    const {
+        bbox,              // { top_left:{lat,lon}, bottom_right:{lat,lon} }
+        docsPerKm2ByIndex,
+        center,
+        maxDensity,
+    } = getH3BoundingBoxDensityAndCenterFromBuckets(buckets);
+
     const features = [];
 
     // 1) H3 cell polygons
@@ -27,14 +172,14 @@ function buildH3GeoJsonFromBuckets(blah, buckets) {
         const h3Index = bucket.key;
         if (!h3Index) continue;
 
-        const density = blah.docsPerKm2ByIndex[h3Index] ?? 0;
+        const density = data.docsPerKm2ByIndex[h3Index] ?? 0;
+        const densityKey = densityToKey(density, maxDensity);
 
-        // cellToBoundary(h3Index, true) => [ [lon, lat], ... ] in GeoJSON order
+        // [ [lon, lat], ... ]
         const boundary = h3.cellToBoundary(h3Index, true);
         if (!boundary || boundary.length === 0) continue;
 
-        // Close the ring
-        const ring = [...boundary, boundary[0]];
+        const ring = normalizeRingAcrossAntimeridian(boundary);
 
         features.push({
             type: 'Feature',
@@ -42,6 +187,7 @@ function buildH3GeoJsonFromBuckets(blah, buckets) {
                 h3_index: h3Index,
                 doc_count: bucket.doc_count ?? 0,
                 docs_per_km2: density,
+                docs_per_km2_key: densityKey,
                 kind: 'cell',
             },
             geometry: {
@@ -51,73 +197,17 @@ function buildH3GeoJsonFromBuckets(blah, buckets) {
         });
     }
 
-    /*
-    // 2) Bounding box polygon feature (optional)
-    if (bbox) {
-        const tl = bbox.top_left;
-        const br = bbox.bottom_right;
-
-        const bboxRing = [
-            [tl.lon, tl.lat],       // top-left
-            [br.lon, tl.lat],       // top-right
-            [br.lon, br.lat],       // bottom-right
-            [tl.lon, br.lat],       // bottom-left
-            [tl.lon, tl.lat],       // back to top-left
-        ];
-
-        features.push({
-            type: 'Feature',
-            properties: {
-                kind: 'bbox',
-            },
-            geometry: {
-                type: 'Polygon',
-                coordinates: [bboxRing],
-            },
-        });
-    }
-
-    // 3) Center point feature (optional)
-    if (center) {
-        features.push({
-            type: 'Feature',
-            properties: {
-                kind: 'center',
-            },
-            geometry: {
-                type: 'Point',
-                coordinates: [center.lon, center.lat],
-            },
-        });
-    }
 
 
-    // 4) Top-level GeoJSON bbox (minLon, minLat, maxLon, maxLat)
-    let geojsonBbox;
-    if (bbox) {
-        geojsonBbox = [
-            bbox.top_left.lon,
-            bbox.bottom_right.lat,
-            bbox.bottom_right.lon,
-            bbox.top_left.lat,
-        ];
-    }
-        */
 
     const featureCollection = {
         type: 'FeatureCollection',
         features,
     };
 
-    /*
-    if (geojsonBbox) {
-        featureCollection.bbox = geojsonBbox;
-    }
-        */
 
     return featureCollection;
 }
-
 
 
 /**
@@ -153,7 +243,12 @@ function buildH3GeoJsonFromBuckets(blah, buckets) {
  */
 function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
     if (!Array.isArray(buckets) || buckets.length === 0) {
-        return { bbox: null, docsPerKm2ByIndex: {}, center: null };
+        return {
+            bbox: null,
+            docsPerKm2ByIndex: {},
+            center: null,
+            maxDensity: 0,
+        };
     }
 
     let minLat = Infinity;
@@ -168,6 +263,9 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
     let sumY = 0;
     let sumZ = 0;
     let totalWeight = 0;
+
+    // Track maximum density
+    let maxDensity = 0;
 
     for (const bucket of buckets) {
         const h3Index = bucket.key;
@@ -188,6 +286,10 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
         const areaKm2 = h3.cellArea(h3Index, h3.UNITS.km2);
         const density = areaKm2 > 0 ? docCount / areaKm2 : 0;
         docsPerKm2ByIndex[h3Index] = density;
+
+        if (density > maxDensity) {
+            maxDensity = density;
+        }
 
         // --- 3) Weighted centerpoint (spherical average) ---
         if (docCount > 0) {
@@ -245,6 +347,7 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
         bbox,
         docsPerKm2ByIndex,
         center,
+        maxDensity,
     };
 }
 
@@ -348,6 +451,41 @@ async function queryrun(q) {
     }
 }
 
+function shift(pairs, min, max) {
+    pairs.forEach(function (pair, index) {
+        if (pair[0] < 0) {
+            pair[0] = (180 + pair[0]) + 180;
+        }
+    });
+}
+
+function stats(pairs) {
+    var total = 0;
+    var min = pairs[0][0];
+    var max = pairs[0][0];
+    pairs.forEach(function (pair, index) {
+        total += pair[0];
+        if (pair[0] < min) min = pair[0];
+        if (pair[0] > max) max = pair[0];
+    });
+    //return [(total / pairs.length), min, max];
+    return [0, min, max];
+}
+
+//Assumes normalized lat, lng pairs where lng is the first of each pair
+function denormalizeArray(gj) {
+    gj.forEach(function (coords, index) {
+        coords.geometry.coordinates.forEach(function (pairs, index) {
+            if (Math.abs(pairs[0][0]) > 160) {
+                var s = stats(pairs);
+                if ((s[2] - s[1]) > 180) {
+                    shift(pairs);
+                }
+            }
+        });
+    });
+}
+
 
 async function queryrun2(q) {
 
@@ -376,9 +514,17 @@ async function queryrun2(q) {
         }
 
         const data = await response.json();
-        const blah = getH3BoundingBoxDensityAndCenterFromBuckets(data.aggregations.h3_grid.buckets);
-        const geojson = buildH3GeoJsonFromBuckets(blah, data.aggregations.h3_grid.buckets);
-        console.log(blah);
+        const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.aggregations.h3_grid.buckets);
+        const geojson = buildH3GeoJsonFromBuckets(h3info, data.aggregations.h3_grid.buckets);
+
+        maxDensity = geojson.features
+            .filter(f => f.properties && f.properties.kind === 'cell')
+            .reduce((max, f) => {
+                const d = f.properties.docs_per_km2 || 0;
+                return d > max ? d : max;
+            }, 0);
+
+        console.log(h3info);
         console.log(geojson);
         /*
         
@@ -394,69 +540,22 @@ async function queryrun2(q) {
             };
         */
 
-        const bounds = [[blah.bbox.bottom_right.lon, blah.bbox.top_left.lat], [blah.bbox.top_left.lon, blah.bbox.bottom_right.lat]];
+        const bounds = [[h3info.bbox.bottom_right.lon, h3info.bbox.top_left.lat], [h3info.bbox.top_left.lon, h3info.bbox.bottom_right.lat]];
 
         console.log(bounds);
 
-        //map.fitBounds(bounds, { padding: 1 });
 
-        map.addSource('h3-cells', {
-            type: 'geojson',
-            data: geojson,
-        });
-
-
-        // Fill polygons by density
-        map.addLayer({
-            id: 'h3-fill',
-            type: 'fill',
-            source: 'h3-cells',
-            filter: ['==', ['get', 'kind'], 'cell'],
-            paint: {
-                // example: color by docs_per_km2 using an expression
-                'fill-color': [
-                    'interpolate',
-                    ['linear'],
-                    ['get', 'docs_per_km2'],
-                    0, '#f1eef6',
-                    10, '#bdc9e1',
-                    50, '#74a9cf',
-                    100, '#0570b0',
-                ],
-                'fill-opacity': 0.6,
-            },
-        });
-
-        // Optional: outline for bbox
-        map.addLayer({
-            id: 'h3-bbox-outline',
-            type: 'line',
-            source: 'h3-cells',
-            filter: ['==', ['get', 'kind'], 'bbox'],
-            paint: {
-                'line-width': 2,
-                'line-color': '#000000',
-            },
-        });
-
-        // Optional: center point
-        map.addLayer({
-            id: 'h3-center',
-            type: 'circle',
-            source: 'h3-cells',
-            filter: ['==', ['get', 'kind'], 'center'],
-            paint: {
-                'circle-radius': 5,
-                'circle-color': '#ff0000',
-            },
-        });
+        denormalizeArray(geojson.features);
+        map.getSource('h3-cells').setData(geojson);
+        //console.log(map.getLayer('h3-fill'));
+        //map.setPaintProperty('h3-fill',fillPaint);
 
         map.flyTo({
-            center: [blah.center.lon, blah.center.lat],
+            center: [h3info.center.lon, h3info.center.lat],
             zoom: 4
         });
 
-        console.log(blah);
+        console.log(h3info);
         renderResults(data);
         statusDiv.innerHTML =
             `<div class="alert alert-info">

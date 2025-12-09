@@ -186,6 +186,8 @@ async function queryrun2(q) {
 
         const data = await response.json();
         const blah = getH3BoundingBoxAndDensityFromBuckets(data.aggregations.h3_grid.buckets);
+        const bounds = [[blah.bbox.minLng, blah.bbox.maxLat], [blah.bbox.maxLng, blah.bbox.minLat]];
+        map.fitBounds(bounds, { padding: 1 });
         console.log(blah);
         renderResults(data);
         statusDiv.innerHTML =

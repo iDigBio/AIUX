@@ -51,8 +51,22 @@ function getH3BoundingBoxAndDensityFromBuckets(buckets) {
         docsPerKm2ByIndex[h3Index] = density;
     }
 
+    // OpenSearch geo_bounding_box format:
+    // top_left:     (maxLat, minLng)
+    // bottom_right: (minLat, maxLng)
+    const bbox = {
+        top_left: {
+            lat: maxLat,
+            lon: minLng,
+        },
+        bottom_right: {
+            lat: minLat,
+            lon: maxLng,
+        },
+    };
+
     return {
-        bbox: { minLat, minLng, maxLat, maxLng },
+        bbox,
         docsPerKm2ByIndex,
     };
 }
@@ -186,7 +200,23 @@ async function queryrun2(q) {
 
         const data = await response.json();
         const blah = getH3BoundingBoxAndDensityFromBuckets(data.aggregations.h3_grid.buckets);
-        const bounds = [[blah.bbox.minLng, blah.bbox.maxLat], [blah.bbox.maxLng, blah.bbox.minLat]];
+        console.log(blah);
+        /*
+        
+            const bbox = {
+                top_left: {
+                    lat: maxLat,
+                    lon: minLng,
+                },
+                bottom_right: {
+                    lat: minLat,
+                    lon: maxLng,
+                },
+            };
+        */
+
+        const bounds = [[blah.bbox.bottom_right.lon, blah.bbox.top_left.lat], [blah.bbox.top_left.lon, blah.bbox.bottom_right.lat]];
+        console.log(bounds);
         map.fitBounds(bounds, { padding: 1 });
         console.log(blah);
         renderResults(data);
@@ -201,7 +231,7 @@ async function queryrun2(q) {
                             Request failed: ${escapeHtml(err.toString())}
                          </div>`;
                          */
-                        console.log(err);
+        console.log(err);
     }
 }
 

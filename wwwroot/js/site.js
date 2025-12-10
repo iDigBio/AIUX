@@ -137,15 +137,24 @@ function normalizeRingAcrossAntimeridian(ring) {
  * Map docs_per_km2 density -> integer bucket 0..9 using a log scale
  */
 function densityToKey(density, maxDensity) {
-    if (!maxDensity || maxDensity <= 0) return 0;
-    if (!density || density <= 0) return 0;
+    if (!maxDensity || maxDensity <= 0 || !isFinite(maxDensity)) return 0;
+    if (!density || density <= 0 || !isFinite(density)) return 0;
 
-    // Logarithmic normalization: log10(d+1) / log10(max+1) -> [0,1]
-    const norm = Math.log10(density + 1) / Math.log10(maxDensity + 1);
-    let k = Math.floor(norm * 9); // 0..9
-    if (k < 0) k = 0;
-    if (k > 9) k = 9;
-    return k;
+    // log10 scaling
+    const logD = Math.log10(density);
+    //const logMax = Math.log10(maxDensity);
+    const logMax = 0;
+    
+    // If logMax <= 0 (all densities <= 1), fall back to linear
+    if (logMax <= 0) {
+        const normLin = Math.max(0, Math.min(1, density / maxDensity));
+        return Math.floor(normLin * 9 + 1e-9); // 0–9
+    }
+
+    let norm = logD / logMax;          // can be <0 if density < 1
+    norm = Math.max(0, Math.min(1, norm)); // clamp to [0,1]
+
+    return Math.floor(norm * 9 + 1e-9); // 0–9
 }
 
 function fix(colorarray) {

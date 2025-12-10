@@ -1,4 +1,8 @@
-﻿mapboxgl.accessToken = 'pk.eyJ1Ijoid2lsc290YyIsImEiOiJjaXc1NmR6cTUwMHBnMm5yMzhhNzRtMW52In0.ngUOA-6mkUX_6Udko7N0Tw';
+﻿//import "chroma" from "https://unpkg.com/chroma-js@3.2.0/index.js"
+
+import chroma from 'https://unpkg.com/chroma-js@3.2.0/index.js';
+
+mapboxgl.accessToken = 'pk.eyJ1Ijoid2lsc290YyIsImEiOiJjaXc1NmR6cTUwMHBnMm5yMzhhNzRtMW52In0.ngUOA-6mkUX_6Udko7N0Tw';
 const map = new mapboxgl.Map({
     container: 'map', // container ID
     center: [-74.5, 40], // starting position [lng, lat]. Note that lat must be set between -90 and 90
@@ -87,75 +91,11 @@ map.on('load', function () {
                 ]
             },
             'fill-outline-color': 'rgba(0,0,0,0)',
-            'fill-opacity': 0.6
+            'fill-opacity': 0.5
         }
     });
 
 });
-
-function normalizeRingAcrossAntimeridian(ring) {
-    if (!ring || ring.length === 0) return ring;
-
-    const unwrapped = [];
-    let [prevLon, prevLat] = ring[0];
-    unwrapped.push([prevLon, prevLat]);
-
-    for (let i = 1; i < ring.length; i++) {
-        let [lon, lat] = ring[i];
-        let delta = lon - prevLon;
-
-        if (delta > 180) {
-            lon -= 360;
-        } else if (delta < -180) {
-            lon += 360;
-        }
-
-        unwrapped.push([lon, lat]);
-        prevLon = lon;
-    }
-
-    // Recentre toward [-180, 180]
-    const meanLon =
-        unwrapped.reduce((sum, coord) => sum + coord[0], 0) / unwrapped.length;
-
-    let shift = 0;
-    if (meanLon > 180) shift = -360;
-    else if (meanLon < -180) shift = 360;
-
-    if (shift !== 0) {
-        for (const coord of unwrapped) {
-            coord[0] += shift;
-        }
-    }
-
-    // Close ring
-    unwrapped.push([...unwrapped[0]]);
-    return unwrapped;
-}
-
-/**
- * Map docs_per_km2 density -> integer bucket 0..9 using a log scale
- */
-function densityToKey(density, maxDensity) {
-    if (!maxDensity || maxDensity <= 0 || !isFinite(maxDensity)) return 0;
-    if (!density || density <= 0 || !isFinite(density)) return 0;
-
-    // log10 scaling
-    const logD = Math.log10(density);
-    //const logMax = Math.log10(maxDensity);
-    const logMax = 0;
-    
-    // If logMax <= 0 (all densities <= 1), fall back to linear
-    if (logMax <= 0) {
-        const normLin = Math.max(0, Math.min(1, density / maxDensity));
-        return Math.floor(normLin * 9 + 1e-9); // 0–9
-    }
-
-    let norm = logD / logMax;          // can be <0 if density < 1
-    norm = Math.max(0, Math.min(1, norm)); // clamp to [0,1]
-
-    return Math.floor(norm * 9 + 1e-9); // 0–9
-}
 
 function fix(colorarray) {
     var newcolors = colorarray;
@@ -166,29 +106,105 @@ function fix(colorarray) {
     colors = newcolors.filter(distinct);
 }
 
+// assumes getH3BoundingBoxDensityAndCenterFromBuckets is defined
+
+function normalizeRingAcrossAntimeridian(ring) {
+    if (!ring || ring.length === 0) return ring;
+
+    const unwrapped = [];
+    let [prevLon, prevLat] = ring[0];
+    unwrapped.push([prevLon, prevLat]);
+
+    for (let i = 1; i < ring.length; i++) {
+        let [lon, lat] = ring[i];
+        const delta = lon - prevLon;
+
+        if (delta > 180) lon -= 360;
+        else if (delta < -180) lon += 360;
+
+        unwrapped.push([lon, lat]);
+        prevLon = lon;
+    }
+
+    const meanLon =
+        unwrapped.reduce((sum, c) => sum + c[0], 0) / unwrapped.length;
+
+    let shift = 0;
+    if (meanLon > 180) shift = -360;
+    else if (meanLon < -180) shift = 360;
+
+    if (shift !== 0) {
+        for (const c of unwrapped) c[0] += shift;
+    }
+
+    unwrapped.push([...unwrapped[0]]);
+    return unwrapped;
+}
+
+/**
+ * Map a density to a key 0–9 using chroma-js limits.
+ * `limits` is an array of length 11 (for 10 classes).
+ */
+function densityToChromaKey(density, limits) {
+    if (!limits || !Number.isFinite(density) || density <= 0) {
+        return 0; // bucket 0 for empty/zero/invalid
+    }
+
+    // chroma.limits returns like [min, ..., max] (length = numClasses + 1)
+    for (let i = 0; i < limits.length - 1; i++) {
+        if (density <= limits[i + 1]) return i; // 0..9
+    }
+    return limits.length - 2; // last bucket
+}
+
+/**
+ * Build a GeoJSON FeatureCollection from H3 buckets suitable for Mapbox GL JS.
+ *
+ * Each H3 cell feature gets:
+ *   - docs_per_km2
+ *   - docs_per_km2_key  (0–9, based on chroma-js log limits up to maxDensity)
+ */
 function buildH3GeoJsonFromBuckets(data, buckets) {
     const {
-        bbox,              // { top_left:{lat,lon}, bottom_right:{lat,lon} }
+        bbox,
         docsPerKm2ByIndex,
         center,
         maxDensity,
-    } = getH3BoundingBoxDensityAndCenterFromBuckets(buckets);
+    } = data;
 
     const features = [];
 
-    // 1) H3 cell polygons
+    // --- 1) Collect densities & basic info ---
+    const bucketInfos = [];
+    const densities = [];
+
     for (const bucket of buckets) {
         const h3Index = bucket.key;
         if (!h3Index) continue;
 
-        const density = data.docsPerKm2ByIndex[h3Index] ?? 0;
-        const densityKey = densityToKey(density, maxDensity);
+        const density = docsPerKm2ByIndex[h3Index] ?? 0;
+        bucketInfos.push({ bucket, h3Index, density });
 
-        // [ [lon, lat], ... ]
+        if (Number.isFinite(density) && density > 0) {
+            densities.push(density);
+        }
+    }
+
+    let limits = null;
+    if (densities.length > 0 && maxDensity > 0) {
+        // Ensure maxDensity is included as the upper bound
+        densities.push(maxDensity);
+        // 'l' = logarithmic mode, 10 classes → 11 breakpoints
+        limits = chroma.limits(densities, 'l', 10);
+    }
+
+    // --- 2) Build cell features with docs_per_km2_key ---
+    for (const { bucket, h3Index, density } of bucketInfos) {
         const boundary = h3.cellToBoundary(h3Index, true);
         if (!boundary || boundary.length === 0) continue;
 
         const ring = normalizeRingAcrossAntimeridian(boundary);
+        const key = densityToChromaKey(density, limits);
 
         features.push({
             type: 'Feature',
@@ -196,7 +212,7 @@ function buildH3GeoJsonFromBuckets(data, buckets) {
                 h3_index: h3Index,
                 doc_count: bucket.doc_count ?? 0,
                 docs_per_km2: density,
-                docs_per_km2_key: densityKey,
+                docs_per_km2_key: key,   // <-- Mapbox uses this
                 kind: 'cell',
             },
             geometry: {
@@ -206,18 +222,68 @@ function buildH3GeoJsonFromBuckets(data, buckets) {
         });
     }
 
+    // --- 3) BBox polygon feature (optional) ---
+    /*
+    if (bbox) {
+        const tl = bbox.top_left;
+        const br = bbox.bottom_right;
 
+        const rawBboxRing = [
+            [tl.lon, tl.lat], // top-left
+            [br.lon, tl.lat], // top-right
+            [br.lon, br.lat], // bottom-right
+            [tl.lon, br.lat], // bottom-left
+        ];
 
+        const bboxRing = normalizeRingAcrossAntimeridian(rawBboxRing);
+
+        features.push({
+            type: 'Feature',
+            properties: { kind: 'bbox' },
+            geometry: {
+                type: 'Polygon',
+                coordinates: [bboxRing],
+            },
+        });
+    }
+    */
+
+    // --- 4) Center point feature (optional) ---
+    /*
+    if (center) {
+        features.push({
+            type: 'Feature',
+            properties: { kind: 'center' },
+            geometry: {
+                type: 'Point',
+                coordinates: [center.lon, center.lat],
+            },
+        });
+    }
+    */
+
+    // --- 5) Top-level GeoJSON bbox ---
+    let geojsonBbox;
+    if (bbox) {
+        geojsonBbox = [
+            bbox.top_left.lon,
+            bbox.bottom_right.lat,
+            bbox.bottom_right.lon,
+            bbox.top_left.lat,
+        ];
+    }
 
     const featureCollection = {
         type: 'FeatureCollection',
         features,
     };
 
+    if (geojsonBbox) {
+        featureCollection.bbox = geojsonBbox;
+    }
 
     return featureCollection;
 }
-
 
 /**
  * Given an array of { key, doc_count } objects where `key` is an H3 index,
@@ -554,7 +620,7 @@ async function queryrun2(q) {
         console.log(bounds);
 
 
-        denormalizeArray(geojson.features);
+        //denormalizeArray(geojson.features);
         map.getSource('h3-cells').setData(geojson);
         //console.log(map.getLayer('h3-fill'));
         //map.setPaintProperty('h3-fill',fillPaint);

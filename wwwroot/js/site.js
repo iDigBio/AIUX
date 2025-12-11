@@ -1,10 +1,13 @@
-﻿//import "chroma" from "https://unpkg.com/chroma-js@3.2.0/index.js"
-
+﻿/*
+    <script src="https://cdn.jsdelivr.net/npm/turf/turf@7/turf.min.js"></script>
+    <script src="https://unpkg.com/geojson2h3@latest/dist/geojson2h3.umd.js"></script>
+    */
 import chroma from 'https://unpkg.com/chroma-js@3.2.0/index.js';
 
 mapboxgl.accessToken = 'pk.eyJ1Ijoid2lsc290YyIsImEiOiJjaXc1NmR6cTUwMHBnMm5yMzhhNzRtMW52In0.ngUOA-6mkUX_6Udko7N0Tw';
 const map = new mapboxgl.Map({
-    container: 'map', // container ID
+    container: 'map',
+    style: 'mapbox://styles/mapbox/light-v11',
     center: [-74.5, 40], // starting position [lng, lat]. Note that lat must be set between -90 and 90
     zoom: 9 // starting zoom
 });
@@ -16,58 +19,10 @@ var maxDensity;
 
 map.on('load', function () {
 
-
     map.addSource('h3-cells', {
         type: 'geojson',
         data: geojson,
     });
-
-    /*
-        let fillPaint;
-    
-        if (maxDensity > 0) {
-            const logMax = Math.log10(maxDensity);
-    
-            // Logarithmic scale: log10(density) / log10(maxDensity) -> [0, 1]
-            fillPaint = {
-                'fill-color': [
-                    'interpolate',
-                    ['linear'],
-                    [
-                        '/',
-                        [
-                            'log10',
-                            [
-                                'max',
-                                1, // avoid log10(0) / log10(negative)
-                                ['get', 'docs_per_km2']
-                            ]
-                        ],
-                        logMax
-                    ],
-                    // value 0  -> low density color
-                    0, '#f1eef6',
-                    // value 1  -> high density color (at maxDensity)
-                    1, '#0570b0'
-                ],
-                'fill-opacity': 0.6,
-            };
-        } else {
-            // Fallback if everything is zero
-            fillPaint = {
-                'fill-color': '#f1eef6',
-                'fill-opacity': 0.3,
-            };
-        }
-    
-        map.addLayer({
-            id: 'h3-fill',
-            type: 'fill',
-            source: 'h3-cells',
-            filter: ['==', ['get', 'kind'], 'cell'],
-            paint: fillPaint,
-        });
-        */
 
     map.addLayer({
         "id": "h3-cells-fill-layer",
@@ -105,8 +60,6 @@ function fix(colorarray) {
     }
     colors = newcolors.filter(distinct);
 }
-
-// assumes getH3BoundingBoxDensityAndCenterFromBuckets is defined
 
 function normalizeRingAcrossAntimeridian(ring) {
     if (!ring || ring.length === 0) return ring;
@@ -427,12 +380,19 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
 }
 
 function renderResults(data) {
-    const hits = (data.hits && data.hits.hits) ? data.hits.hits : [];
+    //total.value
+    const hits = data.hits.total.value;
 
-    if (hits.length === 0) {
+    if (hits === 0) {
         resultsDiv.innerHTML =
             `<div class="alert alert-warning">No results found.</div>`;
         return;
+    }
+    else {
+        resultsDiv.innerHTML =
+            `<div class="alert alert-warning">` + hits + `</div>`;
+        return;
+
     }
 
     let html = `
@@ -615,6 +575,10 @@ async function queryrun2(q) {
             };
         */
 
+        renderResults(data);
+
+        if (h3info.bbox == null) return;
+
         const bounds = [[h3info.bbox.bottom_right.lon, h3info.bbox.top_left.lat], [h3info.bbox.top_left.lon, h3info.bbox.bottom_right.lat]];
 
         console.log(bounds);
@@ -627,11 +591,10 @@ async function queryrun2(q) {
 
         map.flyTo({
             center: [h3info.center.lon, h3info.center.lat],
-            zoom: 4
+            zoom: 3
         });
 
         console.log(h3info);
-        renderResults(data);
         statusDiv.innerHTML =
             `<div class="alert alert-info">
                             Took ${data.took} ms, total hits: ${data.hits?.total?.value ?? 0}

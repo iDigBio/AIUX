@@ -72,11 +72,9 @@ function normalizeLongitude(longitude) {
 }
 
 /**
- * Mapbox GL JS bounds (map.getBounds()) -> OpenSearch geo_bounding_box coords
- * Returns ONLY: { top_left: {lat, lon}, bottom_right: {lat, lon} }
- *
- * Important: If the view crosses the antimeridian, Mapbox typically returns west > east.
- * Keep that as-is so the box spans the antimeridian (top_left.lon > bottom_right.lon).
+ * Mapbox GL JS bounds -> OpenSearch geo_bounding_box coords (top_left/bottom_right only)
+ * If Mapbox returns the "long way" around (span > 180°), swap longitudes so the box
+ * crosses the antimeridian (top_left.lon > bottom_right.lon).
  */
 function mapboxBoundsToOpenSearchCoords(bounds) {
     const west = bounds.getWest();
@@ -85,23 +83,28 @@ function mapboxBoundsToOpenSearchCoords(bounds) {
     const north = bounds.getNorth();
 
     const clampLat = (v) => Math.max(-90, Math.min(90, v));
-    const wrapLon = (v) => {
-        // normalize to [-180, 180]
-        let x = v;
-        while (x <= -180) x += 360;
-        while (x > 180) x -= 360;
+
+    // Normalize to [-180, 180], preserving +180 when it occurs
+    const wrapLon = (lon) => {
+        let x = ((((lon + 180) % 360) + 360) % 360) - 180; // [-180, 180)
+        if (x === -180 && lon > 0) x = 180;               // keep +180
         return x;
     };
 
+    const w = wrapLon(west);
+    const e = wrapLon(east);
+
+    // Longitudinal span going eastward from w to e, in [0, 360)
+    const span = (e - w + 360) % 360;
+
+    // If span > 180, the shorter interpretation is the dateline-crossing box,
+    // so flip left/right (make left > right).
+    const leftLon = span > 180 ? e : w;
+    const rightLon = span > 180 ? w : e;
+
     return {
-        top_left: {
-            lat: clampLat(north),
-            lon: wrapLon(west),
-        },
-        bottom_right: {
-            lat: clampLat(south),
-            lon: wrapLon(east),
-        },
+        top_left: { lat: clampLat(north), lon: leftLon },
+        bottom_right: { lat: clampLat(south), lon: rightLon },
     };
 }
 

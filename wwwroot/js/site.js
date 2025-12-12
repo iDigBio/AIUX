@@ -16,6 +16,10 @@ const map = new mapboxgl.Map({
 var geojson = JSON.parse('{ "type":"FeatureCollection","features":[] }');
 var fillPaint = JSON.parse('{ "type":"FeatureCollection","features":[] }');
 var maxDensity;
+var zoom = map.getZoom();
+var sqkm = calculateVisibleMapAreaInSqKm(map);
+var h3res = getH3ResolutionForArea(sqkm / 10000);
+var lastprecision = 0;
 
 map.on('load', function () {
 
@@ -52,6 +56,170 @@ map.on('load', function () {
 
 });
 
+// A very small degree increment to fix degenerate bounding boxes
+const DEGENERATE_FIX_INCREMENT = 0.0001;
+const FULL_WRAP_THRESHOLD = 359.99; // Treat any spread > this as a full 360 wrap
+
+/**
+ * Normalizes a longitude value to the standard [-180, 180] degree range.
+ * This is necessary for OpenSearch compatibility.
+ * @param {number} longitude The longitude value to normalize.
+ * @returns {number} The normalized longitude between -180 and 180.
+ */
+function normalizeLongitude(longitude) {
+    // The formula: (longitude + 540) % 360 - 180
+    return (longitude + 540) % 360 - 180;
+}
+
+/**
+ * Converts the current MapBox GL JS map view bounds into the 
+ * OpenSearch geo_bounding_box query format. This includes longitude normalization 
+ * and specific handling for full-globe wraps and zero-width boxes.
+ *
+ * @param {mapboxgl.Map} mapInstance The MapBox GL JS map object.
+ * @returns {object} A dictionary structured for an OpenSearch geo_bounding_box query.
+ * @throws {Error} If the map object is invalid or getBounds() fails.
+ */
+function convertMapboxBoundsToOpenSearch(mapInstance) {
+    if (!mapInstance || typeof mapInstance.getBounds !== 'function') {
+        throw new Error("Invalid MapBox GL JS map instance provided.");
+    }
+
+    // 1. Get the bounds and flatten to [westRaw, south, eastRaw, north]
+    const [westRaw, south, eastRaw, north] = mapInstance.getBounds().toArray().flat();
+
+    let west, east;
+
+    // 2. CHECK FOR FULL GLOBAL WRAP
+    const rawLonDifference = eastRaw - westRaw;
+
+    if (rawLonDifference >= FULL_WRAP_THRESHOLD) {
+        // If the map covers 360 degrees, set bounds to the absolute limits: -180 to 180.
+        // This solves the issue where -180 == -180 after normalization.
+        west = -180.0;
+        east = 180.0;
+    } else {
+        // 3. Normalization for all other cases (including those crossing the Anti-Meridian)
+        west = normalizeLongitude(westRaw);
+        east = normalizeLongitude(eastRaw);
+    }
+
+    // 4. CHECK FOR REMAINING DEGENERATE (ZERO-AREA) BOXES
+    // This handles non-full-wrap cases where floating point math still results in 0 width/height.
+    if (west === east) {
+        // Nudge the east boundary by a tiny amount.
+        if (east + DEGENERATE_FIX_INCREMENT > 180) {
+            east = east - DEGENERATE_FIX_INCREMENT; // Nudge inward
+        } else {
+            east = east + DEGENERATE_FIX_INCREMENT; // Nudge outward
+        }
+    }
+
+    if (south === north) {
+        // Nudge the north boundary by a tiny amount.
+        if (north + DEGENERATE_FIX_INCREMENT > 90) {
+            north = north - DEGENERATE_FIX_INCREMENT; // Nudge inward
+        } else {
+            north = north + DEGENERATE_FIX_INCREMENT; // Nudge outward
+        }
+    }
+
+    // 5. Create the OpenSearch geo_bounding_box object
+    const opensearchBbox = {
+        "top_left": {
+            "lat": north, // Max Latitude
+            "lon": west   // Min Longitude
+        },
+        "bottom_right": {
+            "lat": south, // Min Latitude
+            "lon": east   // Max Longitude
+        }
+    };
+
+    return opensearchBbox;
+}
+
+map.on('moveend', function () {
+    // This code will execute every time the map finishes moving
+
+    // Get the new center and zoom level of the map
+    const newCenter = map.getCenter();
+    const newZoom = map.getZoom();
+    zoom = newZoom;
+
+    sqkm = calculateVisibleMapAreaInSqKm(map);
+    h3res = getH3ResolutionForArea(sqkm / 10000);
+
+    console.log('Map has finished moving.');
+    console.log(`New Center: Lng=${newCenter.lng.toFixed(4)}, Lat=${newCenter.lat.toFixed(4)}`);
+    console.log(`New Zoom Level: ${newZoom.toFixed(2)}`);
+    console.log(`sqkm in display: ` + sqkm);
+    console.log(`get resolution: ` + h3res);
+
+    // You can call another function here to update UI elements, 
+    // fetch new data, or update the URL hash.
+    //updateDataForNewView(newCenter, newZoom);
+    //if (h3res != lastprecision) {
+    //const bbox = map.getBounds();
+    const bbox = convertMapboxBoundsToOpenSearch(map)
+    queryrun($("#Query").val(), bbox.top_left.lat, bbox.bottom_right.lon, bbox.bottom_right.lat, bbox.top_left.lon, h3res);
+    //}
+
+});
+
+/**
+ * Finds the H3 resolution whose average cell area is greater than or equal to 
+ * the target area in square kilometers.
+ * * @param {number} targetAreaKm2 The target area in square kilometers (km^2).
+ * @returns {number | null} The H3 resolution (0-15) or null if the area is 
+ * larger than resolution 0.
+ */
+function getH3ResolutionForArea(targetAreaKm2) {
+    // Lookup table of H3 resolutions and their approximate average cell areas in km^2.
+    // The keys are the resolution (r0-r15) and the values are the average area (km^2).
+    // This table is ordered from coarsest (largest area) to finest (smallest area).
+    const averageAreaByResolution = {
+        0: 4357449.0, // Resolution 0
+        1: 609788.0,  // Resolution 1
+        2: 86802.0,   // Resolution 2
+        3: 12393.0,   // Resolution 3
+        4: 1770.0,    // Resolution 4
+        5: 252.9,     // Resolution 5
+        6: 36.1,      // Resolution 6
+        7: 5.18,      // Resolution 7
+        8: 0.74,      // Resolution 8
+        9: 0.105,     // Resolution 9
+        10: 0.015,     // Resolution 10
+        11: 0.0021,    // Resolution 11
+        12: 0.00031,   // Resolution 12
+        13: 0.000044,  // Resolution 13
+        14: 0.0000063, // Resolution 14
+        15: 0.0000009  // Resolution 15
+    };
+
+    // Edge case: If the target area is greater than the area of resolution 0, 
+    // there is no matching resolution in H3.
+    if (targetAreaKm2 > averageAreaByResolution[0]) {
+        console.warn(`Target area of ${targetAreaKm2} km² is larger than the average H3 resolution 0 cell (approx. ${averageAreaByResolution[0]} km²).`);
+        return null;
+    }
+
+    // Iterate through the resolutions (from 0 to 15)
+    for (let r = 15; r >= 0; r--) {
+        const area = averageAreaByResolution[r];
+
+        // Find the first resolution whose average area is greater than or equal 
+        // to the target area.
+        if (area >= targetAreaKm2) {
+            return r;
+        }
+    }
+
+    // Should theoretically not be reached unless targetAreaKm2 is close to 0
+    // and falls below the resolution 15 area (approx. 0.0000009 km^2).
+    return 15;
+}
+
 function fix(colorarray) {
     var newcolors = colorarray;
     var len = newcolors.length;
@@ -59,6 +227,44 @@ function fix(colorarray) {
         newcolors[i] = Math.ceil(newcolors[i]);
     }
     colors = newcolors.filter(distinct);
+}
+
+function calculateVisibleMapAreaInSqKm(map) {
+    // 1. Get the visible bounding box
+    const bounds = map.getBounds();
+
+    const sw = bounds.getSouthWest();
+    const ne = bounds.getNorthEast();
+
+    // 2. Define the four corners of the bounding box
+    // Note: GeoJSON Polygon format requires the first and last coordinate to be the same.
+    const coordinates = [
+        [sw.lng, sw.lat],
+        [sw.lng, ne.lat],
+        [ne.lng, ne.lat],
+        [ne.lng, sw.lat],
+        [sw.lng, sw.lat]
+    ];
+
+    // Create a GeoJSON Polygon Feature
+    const visiblePolygon = {
+        type: 'Feature',
+        geometry: {
+            type: 'Polygon',
+            coordinates: [coordinates]
+        },
+        properties: {}
+    };
+
+    // 3. Calculate area in square meters using turf.js
+    // turf.area() is the function you need for accurate area calculation.
+    // 
+    const areaInSquareMeters = turf.area(visiblePolygon);
+
+    // 4. Convert to square kilometers
+    const areaInSquareKilometers = areaInSquareMeters / 1000000;
+
+    return areaInSquareKilometers;
 }
 
 function normalizeRingAcrossAntimeridian(ring) {
@@ -447,45 +653,6 @@ function escapeHtml(str) {
         .replace(/'/g, "&#39;");
 }
 
-async function queryrun(q) {
-
-    const body = {
-        Query: q
-    }
-
-    try {
-        const response = await fetch('/api/opensearch/search', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(body)
-        });
-
-        if (!response.ok) {
-            const errorText = await response.text();
-            statusDiv.innerHTML =
-                `<div class="alert alert-danger">
-                                OpenSearch error (HTTP ${response.status}):<br/>
-                                <pre>${escapeHtml(errorText)}</pre>
-                             </div>`;
-            return;
-        }
-
-        const data = await response.json();
-        renderResults(data);
-        statusDiv.innerHTML =
-            `<div class="alert alert-info">
-                            Took ${data.took} ms, total hits: ${data.hits?.total?.value ?? 0}
-                         </div>`;
-    } catch (err) {
-        statusDiv.innerHTML =
-            `<div class="alert alert-danger">
-                            Request failed: ${escapeHtml(err.toString())}
-                         </div>`;
-    }
-}
-
 function shift(pairs, min, max) {
     pairs.forEach(function (pair, index) {
         if (pair[0] < 0) {
@@ -521,13 +688,169 @@ function denormalizeArray(gj) {
     });
 }
 
+function haversineDistanceKm(lat1, lon1, lat2, lon2) {
+    const R = 6371; // Earth radius in km
 
-async function queryrun2(q) {
+    const toRad = (deg) => (deg * Math.PI) / 180;
 
-    const body = {
-        Query: q,
-        precision: 2
+    const φ1 = toRad(lat1);
+    const φ2 = toRad(lat2);
+    const Δφ = toRad(lat2 - lat1);
+    const Δλ = toRad(lon2 - lon1);
+
+    const a =
+        Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
+        Math.cos(φ1) * Math.cos(φ2) *
+        Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+
+    return R * c;
+}
+
+/**
+ * Find a bounding box that contains at least `coverage` fraction of
+ * the total doc_count, by expanding outward from a given (lat, lon)
+ * and adding H3 cells in order of distance from that point.
+ *
+ * The bbox is returned in OpenSearch geo_bounding_box format:
+ * {
+ *   top_left:    { lat, lon },
+ *   bottom_right:{ lat, lon }
+ * }
+ *
+ * @param {{ key: string, doc_count: number }[]} buckets
+ * @param {number} centerLat  Latitude of the reference point (degrees)
+ * @param {number} centerLon  Longitude of the reference point (degrees)
+ * @param {number} coverage   Fraction of total doc_count to cover (default 0.98)
+ * @returns {{
+ *   bbox: {
+ *     top_left: { lat: number, lon: number },
+ *     bottom_right: { lat: number, lon: number }
+ *   } | null,
+ *   coverage: number,   // actual covered fraction (>= requested)
+ *   selectedBuckets: { key: string, doc_count: number }[]
+ * }}
+ */
+function getCoverageBoundingBoxFromBuckets(
+    buckets,
+    centerLat,
+    centerLon,
+    coverage = 0.98
+) {
+    if (!Array.isArray(buckets) || buckets.length === 0) {
+        return { bbox: null, coverage: 0, selectedBuckets: [] };
     }
+
+    // Clamp coverage to [0, 1]
+    coverage = Math.max(0, Math.min(1, coverage));
+
+    // Total docs
+    const totalDocs = buckets.reduce(
+        (sum, b) => sum + (b.doc_count ?? 0),
+        0
+    );
+    if (totalDocs === 0) {
+        return { bbox: null, coverage: 0, selectedBuckets: [] };
+    }
+
+    const targetDocs = totalDocs * coverage;
+
+    // 1) Compute distance from the given coordinate to each H3 cell center
+    const withDistance = buckets.map((b) => {
+        const h3Index = b.key;
+        let distance = Infinity;
+
+        if (h3Index) {
+            const [cellLat, cellLon] = h3.cellToLatLng(h3Index); // [lat, lon]
+            distance = haversineDistanceKm(centerLat, centerLon, cellLat, cellLon);
+        }
+
+        return { bucket: b, distance };
+    });
+
+    // 2) Sort by distance ascending: closest cells first, farthest last
+    withDistance.sort((a, b) => a.distance - b.distance);
+
+    // 3) Select buckets until we reach the desired coverage of doc_count
+    const selectedBuckets = [];
+    let accumulatedDocs = 0;
+
+    for (const { bucket } of withDistance) {
+        selectedBuckets.push(bucket);
+        accumulatedDocs += bucket.doc_count ?? 0;
+        if (accumulatedDocs >= targetDocs) break;
+    }
+
+    // 4) Compute bounding box over selected buckets via H3 boundaries
+    let minLat = Infinity;
+    let minLng = Infinity;
+    let maxLat = -Infinity;
+    let maxLng = -Infinity;
+
+    for (const bucket of selectedBuckets) {
+        const h3Index = bucket.key;
+        if (!h3Index) continue;
+
+        const boundary = h3.cellToBoundary(h3Index); // [[lat, lng], ...]
+
+        for (const [lat, lng] of boundary) {
+            if (lat < minLat) minLat = lat;
+            if (lat > maxLat) maxLat = lat;
+            if (lng < minLng) minLng = lng;
+            if (lng > maxLng) maxLng = lng;
+        }
+    }
+
+    if (minLat === Infinity) {
+        // Shouldn't happen if there were valid H3 keys
+        return { bbox: null, coverage: 0, selectedBuckets: [] };
+    }
+
+    // 5) OpenSearch geo_bounding_box format
+    const bbox = {
+        top_left: {
+            lat: maxLat,
+            lon: minLng,
+        },
+        bottom_right: {
+            lat: minLat,
+            lon: maxLng,
+        },
+    };
+
+    const actualCoverage = accumulatedDocs / totalDocs;
+
+    return {
+        bbox,
+        coverage: actualCoverage,
+        selectedBuckets,
+    };
+}
+
+async function queryrun(q, lat1, lon1, lat2, lon2, p) {
+    lastprecision = (p == null ? 2 : p)
+    var body;
+
+    if (lastprecision != 2) {
+
+        body = {
+            Query: q,
+            Lat1: lat1,
+            Lat2: lat2,
+            Lon1: lon1,
+            Lon2: lon2,
+            precision: lastprecision
+        }
+    }
+    else {
+
+        body = {
+            Query: q,
+            precision: lastprecision
+        }
+    }
+
 
     try {
         const response = await fetch('/api/geohexsearch/search', {
@@ -551,6 +874,7 @@ async function queryrun2(q) {
         const data = await response.json();
         const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.aggregations.h3_grid.buckets);
         const geojson = buildH3GeoJsonFromBuckets(h3info, data.aggregations.h3_grid.buckets);
+        const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.aggregations.h3_grid.buckets, h3info.center.lat, h3info.center.lon, 0.98);
 
         maxDensity = geojson.features
             .filter(f => f.properties && f.properties.kind === 'cell')
@@ -561,25 +885,12 @@ async function queryrun2(q) {
 
         console.log(h3info);
         console.log(geojson);
-        /*
-        
-            const bbox = {
-                top_left: {
-                    lat: maxLat,
-                    lon: minLng,
-                },
-                bottom_right: {
-                    lat: minLat,
-                    lon: maxLng,
-                },
-            };
-        */
 
         renderResults(data);
 
         if (h3info.bbox == null) return;
 
-        const bounds = [[h3info.bbox.bottom_right.lon, h3info.bbox.top_left.lat], [h3info.bbox.top_left.lon, h3info.bbox.bottom_right.lat]];
+        const bounds = [[opensearchbbox.bbox.bottom_right.lon, opensearchbbox.bbox.top_left.lat], [opensearchbbox.bbox.top_left.lon, opensearchbbox.bbox.bottom_right.lat]];
 
         console.log(bounds);
 
@@ -588,11 +899,27 @@ async function queryrun2(q) {
         map.getSource('h3-cells').setData(geojson);
         //console.log(map.getLayer('h3-fill'));
         //map.setPaintProperty('h3-fill',fillPaint);
-
-        map.flyTo({
-            center: [h3info.center.lon, h3info.center.lat],
-            zoom: 3
-        });
+        /*
+                if (Math.abs(opensearchbbox.bbox.bottom_right.lon - opensearchbbox.bbox.top_left.lon) > 160 || Math.abs(opensearchbbox.bbox.top_left.lat - opensearchbbox.bbox.bottom_right.lat) > 65) {
+                    map.flyTo({
+                        center: [h3info.center.lon, h3info.center.lat],
+                        zoom: 3
+                    });
+                }
+                else {
+                    map.fitBounds(bounds, {
+                        // Optional: Customize the animation and padding
+                        padding: { top: 50, bottom: 50, left: 50, right: 50 }, // Add padding (in pixels)
+                        duration: 2000, // Animate over 2 seconds (2000ms)
+                        maxZoom: 14 // Don't zoom in closer than this level
+                    });
+                }
+        
+                map.flyTo({
+                    center: [h3info.center.lon, h3info.center.lat],
+                    zoom: 3
+                });
+        */
 
         console.log(h3info);
         statusDiv.innerHTML =
@@ -614,7 +941,7 @@ async function queryrun2(q) {
 $(document).ready(function () {
 
     $("#btnSearch").click(function () {
-        queryrun2($("#Query").val());
+        queryrun($("#Query").val());
 
     });
 });

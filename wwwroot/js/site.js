@@ -72,43 +72,38 @@ function normalizeLongitude(longitude) {
 }
 
 /**
- * Convert Mapbox GL JS bounds (map.getBounds()) to OpenSearch geo_bounding_box coords.
- * Returns ONLY { top_left: {lat, lon}, bottom_right: {lat, lon} }.
+ * Mapbox GL JS bounds (map.getBounds()) -> OpenSearch geo_bounding_box coords
+ * Returns ONLY: { top_left: {lat, lon}, bottom_right: {lat, lon} }
  *
- * Note: If the bounds cross the anti-meridian (west > east), OpenSearch needs two boxes
- * (or a different strategy). This function will normalize to the full-world lon span
- * [-180, 180] in that case to keep a single box.
- *
- * @param {mapboxgl.LngLatBounds} bounds
- * @returns {{top_left:{lat:number,lon:number}, bottom_right:{lat:number,lon:number}}}
+ * Important: If the view crosses the antimeridian, Mapbox typically returns west > east.
+ * Keep that as-is so the box spans the antimeridian (top_left.lon > bottom_right.lon).
  */
-function mapboxBoundsToOpenSearchBBoxCoords(bounds) {
+function mapboxBoundsToOpenSearchCoords(bounds) {
     const west = bounds.getWest();
     const east = bounds.getEast();
     const south = bounds.getSouth();
     const north = bounds.getNorth();
 
     const clampLat = (v) => Math.max(-90, Math.min(90, v));
-    const clampLon = (v) => Math.max(-180, Math.min(180, v));
-
-    const crossesAntimeridian = west > east;
+    const wrapLon = (v) => {
+        // normalize to [-180, 180]
+        let x = v;
+        while (x <= -180) x += 360;
+        while (x > 180) x -= 360;
+        return x;
+    };
 
     return {
         top_left: {
             lat: clampLat(north),
-            lon: crossesAntimeridian ? -180 : clampLon(west),
+            lon: wrapLon(west),
         },
         bottom_right: {
             lat: clampLat(south),
-            lon: crossesAntimeridian ? 180 : clampLon(east),
+            lon: wrapLon(east),
         },
     };
 }
-
-// Example:
-// const bbox = mapboxBoundsToOpenSearchBBoxCoords(map.getBounds());
-// => { top_left: { lat: ... , lon: ... }, bottom_right: { lat: ... , lon: ... } }
-
 
 map.on('moveend', function () {
     // This code will execute every time the map finishes moving
@@ -132,8 +127,8 @@ map.on('moveend', function () {
     //updateDataForNewView(newCenter, newZoom);
     //if (h3res != lastprecision) {
     //const bbox = map.getBounds();
-    
-    const bbox = mapboxBoundsToOpenSearchBBoxCoords(map.getBounds());
+
+    const bbox = mapboxBoundsToOpenSearchCoords(map.getBounds());
     queryrun($("#Query").val(), bbox.top_left.lat, bbox.top_left.lon, bbox.bottom_right.lat, bbox.bottom_right.lon, h3res);
     //}
 

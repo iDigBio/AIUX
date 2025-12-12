@@ -861,10 +861,14 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
 
         body = {
             Query: q,
-            Lat1: lat1,
-            Lat2: lat2,
-            Lon1: lon1,
-            Lon2: lon2,
+            top_left: {
+                lat: lat1,
+                lon: lon1
+            },
+            bottom_right: {
+                Lat: lat2,
+                Lon: lon2
+            },
             precision: lastprecision
         }
     }

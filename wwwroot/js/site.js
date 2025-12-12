@@ -72,72 +72,43 @@ function normalizeLongitude(longitude) {
 }
 
 /**
- * Converts the current MapBox GL JS map view bounds into the 
- * OpenSearch geo_bounding_box query format. This includes longitude normalization 
- * and specific handling for full-globe wraps and zero-width boxes.
+ * Convert Mapbox GL JS bounds (map.getBounds()) to OpenSearch geo_bounding_box coords.
+ * Returns ONLY { top_left: {lat, lon}, bottom_right: {lat, lon} }.
  *
- * @param {mapboxgl.Map} mapInstance The MapBox GL JS map object.
- * @returns {object} A dictionary structured for an OpenSearch geo_bounding_box query.
- * @throws {Error} If the map object is invalid or getBounds() fails.
+ * Note: If the bounds cross the anti-meridian (west > east), OpenSearch needs two boxes
+ * (or a different strategy). This function will normalize to the full-world lon span
+ * [-180, 180] in that case to keep a single box.
+ *
+ * @param {mapboxgl.LngLatBounds} bounds
+ * @returns {{top_left:{lat:number,lon:number}, bottom_right:{lat:number,lon:number}}}
  */
-function convertMapboxBoundsToOpenSearch(mapInstance) {
-    if (!mapInstance || typeof mapInstance.getBounds !== 'function') {
-        throw new Error("Invalid MapBox GL JS map instance provided.");
-    }
+function mapboxBoundsToOpenSearchBBoxCoords(bounds) {
+    const west = bounds.getWest();
+    const east = bounds.getEast();
+    const south = bounds.getSouth();
+    const north = bounds.getNorth();
 
-    // 1. Get the bounds and flatten to [westRaw, south, eastRaw, north]
-    const [westRaw, south, eastRaw, north] = mapInstance.getBounds().toArray().flat();
+    const clampLat = (v) => Math.max(-90, Math.min(90, v));
+    const clampLon = (v) => Math.max(-180, Math.min(180, v));
 
-    let west, east;
+    const crossesAntimeridian = west > east;
 
-    // 2. CHECK FOR FULL GLOBAL WRAP
-    const rawLonDifference = eastRaw - westRaw;
-
-    if (rawLonDifference >= FULL_WRAP_THRESHOLD) {
-        // If the map covers 360 degrees, set bounds to the absolute limits: -180 to 180.
-        // This solves the issue where -180 == -180 after normalization.
-        west = -180.0;
-        east = 180.0;
-    } else {
-        // 3. Normalization for all other cases (including those crossing the Anti-Meridian)
-        west = normalizeLongitude(westRaw);
-        east = normalizeLongitude(eastRaw);
-    }
-
-    // 4. CHECK FOR REMAINING DEGENERATE (ZERO-AREA) BOXES
-    // This handles non-full-wrap cases where floating point math still results in 0 width/height.
-    if (west === east) {
-        // Nudge the east boundary by a tiny amount.
-        if (east + DEGENERATE_FIX_INCREMENT > 180) {
-            east = east - DEGENERATE_FIX_INCREMENT; // Nudge inward
-        } else {
-            east = east + DEGENERATE_FIX_INCREMENT; // Nudge outward
-        }
-    }
-
-    if (south === north) {
-        // Nudge the north boundary by a tiny amount.
-        if (north + DEGENERATE_FIX_INCREMENT > 90) {
-            north = north - DEGENERATE_FIX_INCREMENT; // Nudge inward
-        } else {
-            north = north + DEGENERATE_FIX_INCREMENT; // Nudge outward
-        }
-    }
-
-    // 5. Create the OpenSearch geo_bounding_box object
-    const opensearchBbox = {
-        "top_left": {
-            "lat": north, // Max Latitude
-            "lon": west   // Min Longitude
+    return {
+        top_left: {
+            lat: clampLat(north),
+            lon: crossesAntimeridian ? -180 : clampLon(west),
         },
-        "bottom_right": {
-            "lat": south, // Min Latitude
-            "lon": east   // Max Longitude
-        }
+        bottom_right: {
+            lat: clampLat(south),
+            lon: crossesAntimeridian ? 180 : clampLon(east),
+        },
     };
-
-    return opensearchBbox;
 }
+
+// Example:
+// const bbox = mapboxBoundsToOpenSearchBBoxCoords(map.getBounds());
+// => { top_left: { lat: ... , lon: ... }, bottom_right: { lat: ... , lon: ... } }
+
 
 map.on('moveend', function () {
     // This code will execute every time the map finishes moving
@@ -161,8 +132,9 @@ map.on('moveend', function () {
     //updateDataForNewView(newCenter, newZoom);
     //if (h3res != lastprecision) {
     //const bbox = map.getBounds();
-    const bbox = convertMapboxBoundsToOpenSearch(map)
-    queryrun($("#Query").val(), bbox.top_left.lat, bbox.bottom_right.lon, bbox.bottom_right.lat, bbox.top_left.lon, h3res);
+    
+    const bbox = mapboxBoundsToOpenSearchBBoxCoords(map.getBounds());
+    queryrun($("#Query").val(), bbox.top_left.lat, bbox.top_left.lon, bbox.bottom_right.lat, bbox.bottom_right.lon, h3res);
     //}
 
 });
@@ -688,6 +660,10 @@ function denormalizeArray(gj) {
     });
 }
 
+/**
+ * Compute great-circle distance between two lat/lon points (in km)
+ * using the haversine formula.
+ */
 function haversineDistanceKm(lat1, lon1, lat2, lon2) {
     const R = 6371; // Earth radius in km
 
@@ -714,10 +690,14 @@ function haversineDistanceKm(lat1, lon1, lat2, lon2) {
  * and adding H3 cells in order of distance from that point.
  *
  * The bbox is returned in OpenSearch geo_bounding_box format:
- * {
- *   top_left:    { lat, lon },
- *   bottom_right:{ lat, lon }
- * }
+ *   {
+ *     top_left: { lat, lon },
+ *     bottom_right: { lat, lon }
+ *   }
+ *
+ * If the selected cells straddle the international date line and the
+ * wrapped bbox is narrower, it returns a bbox where top_left.lon > bottom_right.lon,
+ * which OpenSearch interprets as a dateline-crossing bounding box.
  *
  * @param {{ key: string, doc_count: number }[]} buckets
  * @param {number} centerLat  Latitude of the reference point (degrees)
@@ -728,7 +708,7 @@ function haversineDistanceKm(lat1, lon1, lat2, lon2) {
  *     top_left: { lat: number, lon: number },
  *     bottom_right: { lat: number, lon: number }
  *   } | null,
- *   coverage: number,   // actual covered fraction (>= requested)
+ *   coverage: number,
  *   selectedBuckets: { key: string, doc_count: number }[]
  * }}
  */
@@ -742,10 +722,8 @@ function getCoverageBoundingBoxFromBuckets(
         return { bbox: null, coverage: 0, selectedBuckets: [] };
     }
 
-    // Clamp coverage to [0, 1]
     coverage = Math.max(0, Math.min(1, coverage));
 
-    // Total docs
     const totalDocs = buckets.reduce(
         (sum, b) => sum + (b.doc_count ?? 0),
         0
@@ -769,10 +747,10 @@ function getCoverageBoundingBoxFromBuckets(
         return { bucket: b, distance };
     });
 
-    // 2) Sort by distance ascending: closest cells first, farthest last
+    // 2) Sort by distance ascending (closest first)
     withDistance.sort((a, b) => a.distance - b.distance);
 
-    // 3) Select buckets until we reach the desired coverage of doc_count
+    // 3) Select buckets until we hit desired doc_count coverage
     const selectedBuckets = [];
     let accumulatedDocs = 0;
 
@@ -782,11 +760,14 @@ function getCoverageBoundingBoxFromBuckets(
         if (accumulatedDocs >= targetDocs) break;
     }
 
-    // 4) Compute bounding box over selected buckets via H3 boundaries
+    // 4) Compute lat/lon bounds over selected buckets
     let minLat = Infinity;
-    let minLng = Infinity;
     let maxLat = -Infinity;
+
+    let minLng = Infinity;
     let maxLng = -Infinity;
+
+    const allLongitudes = []; // track all vertex longitudes for dateline detection
 
     for (const bucket of selectedBuckets) {
         const h3Index = bucket.key;
@@ -799,25 +780,71 @@ function getCoverageBoundingBoxFromBuckets(
             if (lat > maxLat) maxLat = lat;
             if (lng < minLng) minLng = lng;
             if (lng > maxLng) maxLng = lng;
+            allLongitudes.push(lng);
         }
     }
 
     if (minLat === Infinity) {
-        // Shouldn't happen if there were valid H3 keys
         return { bbox: null, coverage: 0, selectedBuckets: [] };
     }
 
-    // 5) OpenSearch geo_bounding_box format
-    const bbox = {
-        top_left: {
-            lat: maxLat,
-            lon: minLng,
-        },
-        bottom_right: {
-            lat: minLat,
-            lon: maxLng,
-        },
-    };
+    // 5) Decide whether to use a normal bbox or a dateline-wrapping bbox
+
+    // Normal span (assuming longitudes are in [-180, 180])
+    const normalSpan = maxLng - minLng;
+
+    let useDatelineWrap = false;
+    let leftLon = minLng;
+    let rightLon = maxLng;
+
+    // Only makes sense to consider wrapping if both negative and positive
+    // longitudes are present (cells on both sides of the dateline).
+    const negatives = allLongitudes.filter((lon) => lon < 0);
+    const nonNegatives = allLongitudes.filter((lon) => lon >= 0);
+
+    if (negatives.length > 0 && nonNegatives.length > 0) {
+        const maxNeg = Math.max(...negatives);   // closest to 0 from the west (e.g. -170)
+        const minPos = Math.min(...nonNegatives); // closest to 0 from the east (e.g. 170)
+
+        // Width of the region if we wrap across the dateline:
+        // distance from maxNeg -> -180, then 180 -> minPos
+        const wrappedSpan = (180 - minPos) + (maxNeg + 180); // in degrees
+
+        if (wrappedSpan < normalSpan) {
+            useDatelineWrap = true;
+            // For OpenSearch, we want top_left.lon > bottom_right.lon
+            leftLon = minPos;  // e.g. 170 (east side)
+            rightLon = maxNeg; // e.g. -170 (west side)
+        }
+    }
+
+    let bbox;
+
+    if (!useDatelineWrap) {
+        // Standard bbox (does NOT intentionally span dateline)
+        bbox = {
+            top_left: {
+                lat: maxLat,
+                lon: minLng,
+            },
+            bottom_right: {
+                lat: minLat,
+                lon: maxLng,
+            },
+        };
+    } else {
+        // Dateline-crossing bbox (OpenSearch interprets left.lon > right.lon as wrapping)
+        bbox = {
+            top_left: {
+                lat: maxLat,
+                lon: leftLon,   // e.g. 170
+            },
+            bottom_right: {
+                lat: minLat,
+                lon: rightLon,  // e.g. -170
+            },
+        };
+    }
 
     const actualCoverage = accumulatedDocs / totalDocs;
 

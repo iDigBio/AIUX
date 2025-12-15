@@ -925,6 +925,47 @@ function getCoverageBoundingBoxFromBuckets(
     };
 }
 
+// Change the cursor to a pointer when the mouse is over the places layer.
+map.on('mouseenter', 'h3-cells-fill-layer', function() {
+    map.getCanvas().style.cursor = 'crosshair';
+});
+
+// Change it back to a pointer when it leaves.
+map.on('mouseleave', 'h3-cells-fill-layer', function() {
+    map.getCanvas().style.cursor = '';
+});
+
+map.on('click', 'h3-cells-fill-layer', function (e) {
+    var coordinates = e.features[0].geometry.coordinates.slice();
+    var description = e.features[0].properties.h3_index;
+
+    $("#btnInView").removeClass("btn-success");
+    $("#btnSelected").addClass("btn-success");
+    $("#btnTotal").removeClass("btn-success");
+    // Ensure that if the map is zoomed out such that multiple
+    // copies of the feature are visible, the popup appears
+    // over the copy being pointed to.
+    while (Math.abs(e.lngLat.lng - coordinates[0]) > 180) {
+        coordinates[0] += e.lngLat.lng > coordinates[0] ? 360 : -360;
+    }
+    console.log(description);
+    console.log(coordinates);
+    /*
+    var data = {
+        data: $("#tbSearch").val(),
+        //_pg: coordinates[0]
+        h3i: description
+        //precision: precisionForView()
+    };
+
+    lockmap = true;
+    console.log(coordinates);
+    query2('polygon', data, polysuc, polyfail, {
+        dt: data
+    });
+    */
+});
+
 async function queryrun(q, lat1, lon1, lat2, lon2, p) {
     sqkm = bboxSurfaceAreaKm2(visibleGlobeToOpenSearchBBox(map));
     h3res = getH3ResolutionForArea(sqkm / 10000);

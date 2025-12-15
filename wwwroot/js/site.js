@@ -112,49 +112,56 @@ function bboxSurfaceAreaKm2(bbox, earthRadiusKm = 6371.0088) {
 // Example:
 // const areaKm2 = bboxSurfaceAreaKm2(bbox);
 
+function visibleGlobeToOpenSearchBBox(map, opts = {}) {
+    const {
+        edgeStepPx = 4,        // dense edge sampling fixes "missing bottom"
+        gridStepPx = 48,       // interior sampling for robustness
+        epsilonPx = 3.0,       // looser "on-globe" test
+        latMarginDeg = 0,   // small safety pad (tune)
+    } = opts;
 
-/**
- * Approximate the *visible* globe region as an OpenSearch geo_bounding_box.
- * Works well for Mapbox GL JS globe/spherical views where getBounds() can be misleading.
- *
- * Returns:
- *   { top_left: {lat, lon}, bottom_right: {lat, lon} }
- *
- * Note: may produce a dateline-crossing bbox (top_left.lon > bottom_right.lon).
- */
-function visibleGlobeToOpenSearchBBox(map, stepPx = 32, screenEpsilonPx = 2.5) {
     const canvas = map.getCanvas();
     const W = canvas.clientWidth;
     const H = canvas.clientHeight;
 
-    // Normalize lon to [0, 360)
     const to360 = (lon) => ((lon % 360) + 360) % 360;
-
-    // Normalize lon to [-180, 180], preserving +180 (optional)
     const to180 = (lon360) => {
-        let x = (((lon360 + 180) % 360) + 360) % 360 - 180; // [-180, 180)
+        let x = (((lon360 + 180) % 360) + 360) % 360 - 180; // [-180,180)
         if (x === -180 && lon360 > 180) x = 180;
         return x;
     };
 
     const pts = [];
 
-    // Sample a grid; keep only points that really lie on the globe surface
-    for (let y = 0; y <= H; y += stepPx) {
-        for (let x = 0; x <= W; x += stepPx) {
-            const p = { x, y };
-            const ll = map.unproject(p);       // candidate lng/lat
-            const p2 = map.project(ll);        // project back
+    const acceptIfOnGlobe = (x, y) => {
+        const ll = map.unproject([x, y]);
+        const p2 = map.project(ll);
+        if (Number.isFinite(p2.x) && Number.isFinite(p2.y)) {
             const dx = p2.x - x;
             const dy = p2.y - y;
-            if (Math.hypot(dx, dy) <= screenEpsilonPx) {
-                pts.push(ll);
-            }
+            if (Math.hypot(dx, dy) <= epsilonPx) pts.push(ll);
+        }
+    };
+
+    // 1) sample all four edges densely (this fixes missing extremes)
+    for (let x = 0; x <= W; x += edgeStepPx) {
+        acceptIfOnGlobe(x, 0);
+        acceptIfOnGlobe(x, H);
+    }
+    for (let y = 0; y <= H; y += edgeStepPx) {
+        acceptIfOnGlobe(0, y);
+        acceptIfOnGlobe(W, y);
+    }
+
+    // 2) sample interior grid more coarsely (helps when edges are partly off-globe)
+    for (let y = gridStepPx; y < H; y += gridStepPx) {
+        for (let x = gridStepPx; x < W; x += gridStepPx) {
+            acceptIfOnGlobe(x, y);
         }
     }
 
-    if (pts.length === 0) {
-        // Fallback to getBounds if sampling fails
+    // fallback
+    if (pts.length < 3) {
         const b = map.getBounds();
         return {
             top_left: { lat: b.getNorth(), lon: b.getWest() },
@@ -162,7 +169,7 @@ function visibleGlobeToOpenSearchBBox(map, stepPx = 32, screenEpsilonPx = 2.5) {
         };
     }
 
-    // Lat bounds are straightforward
+    // lat bounds
     let minLat = 90, maxLat = -90;
     const lons360 = [];
 
@@ -172,12 +179,15 @@ function visibleGlobeToOpenSearchBBox(map, stepPx = 32, screenEpsilonPx = 2.5) {
         lons360.push(to360(ll.lng));
     }
 
-    // Compute the smallest longitude arc covering all points on a circle:
-    // find the largest gap between consecutive longitudes; choose the complement.
+    // safety padding so you don't clip edge cells
+    minLat = Math.max(-90, minLat - latMarginDeg);
+    maxLat = Math.min(90, maxLat + latMarginDeg);
+
+    // smallest longitude arc covering all points
     lons360.sort((a, b) => a - b);
 
     let maxGap = -1;
-    let gapStartIndex = 0;
+    let gapStart = 0;
 
     for (let i = 0; i < lons360.length; i++) {
         const a = lons360[i];
@@ -185,26 +195,23 @@ function visibleGlobeToOpenSearchBBox(map, stepPx = 32, screenEpsilonPx = 2.5) {
         const gap = b - a;
         if (gap > maxGap) {
             maxGap = gap;
-            gapStartIndex = i;
+            gapStart = i;
         }
     }
 
-    // Interval covering points is from end of largest gap to start of largest gap
-    const start360 = lons360[(gapStartIndex + 1) % lons360.length]; // beginning of kept arc
-    const end360 = lons360[gapStartIndex];                          // end of kept arc
+    const start360 = lons360[(gapStart + 1) % lons360.length];
+    const end360 = lons360[gapStart];
+    const crosses0 = start360 > end360;
 
-    // If start360 <= end360 => arc does not cross 0; else it crosses (dateline-style)
-    const crossesZero = start360 > end360;
-
-    const leftLon = to180(crossesZero ? start360 : start360);
-    const rightLon = to180(crossesZero ? end360 : end360);
+    // Encode dateline-crossing by making left > right if we cross 0°
+    const leftLon = to180(start360);
+    const rightLon = to180(end360);
 
     return {
-        top_left: { lat: maxLat, lon: leftLon },
-        bottom_right: { lat: minLat, lon: rightLon },
+        top_left: { lat: maxLat, lon: crosses0 ? leftLon : leftLon },
+        bottom_right: { lat: minLat, lon: crosses0 ? rightLon : rightLon },
     };
 }
-
 
 
 map.on('moveend', function () {
@@ -1009,23 +1016,24 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         map.getSource('h3-cells').setData(geojson);
         //console.log(map.getLayer('h3-fill'));
         //map.setPaintProperty('h3-fill',fillPaint);
+        if (lastquery != q) {
+            if (Math.abs(opensearchbbox.bbox.bottom_right.lon - opensearchbbox.bbox.top_left.lon) > 160 || Math.abs(opensearchbbox.bbox.top_left.lat - opensearchbbox.bbox.bottom_right.lat) > 65) {
+                map.flyTo({
+                    center: [h3info.center.lon, h3info.center.lat],
+                    zoom: 3
+                });
+            }
+            else {
+                map.fitBounds(bounds, {
+                    // Optional: Customize the animation and padding
+                    //padding: { top: 50, bottom: 50, left: 50, right: 50 }, // Add padding (in pixels)
+                    duration: 2000, // Animate over 2 seconds (2000ms)
+                    maxZoom: 14 // Don't zoom in closer than this level
+                });
+            }
+        }
         /*
-                if (Math.abs(opensearchbbox.bbox.bottom_right.lon - opensearchbbox.bbox.top_left.lon) > 160 || Math.abs(opensearchbbox.bbox.top_left.lat - opensearchbbox.bbox.bottom_right.lat) > 65) {
-                    map.flyTo({
-                        center: [h3info.center.lon, h3info.center.lat],
-                        zoom: 3
-                    });
-                }
-                else {
-                    map.fitBounds(bounds, {
-                        // Optional: Customize the animation and padding
-                        padding: { top: 50, bottom: 50, left: 50, right: 50 }, // Add padding (in pixels)
-                        duration: 2000, // Animate over 2 seconds (2000ms)
-                        maxZoom: 14 // Don't zoom in closer than this level
-                    });
-                }
         
-        */
         if (h3info.center.lat != null && p == 2 && lastquery != q) {
             map.flyTo({
                 center: [h3info.center.lon, h3info.center.lat],
@@ -1033,6 +1041,7 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
             });
 
         }
+        */
 
         lastquery = q;
 

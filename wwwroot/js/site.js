@@ -73,42 +73,100 @@ function normalizeLongitude(longitude) {
     return (longitude + 540) % 360 - 180;
 }
 
+
 /**
- * Mapbox GL JS bounds -> OpenSearch geo_bounding_box coords (top_left/bottom_right only)
- * If Mapbox returns the "long way" around (span > 180°), swap longitudes so the box
- * crosses the antimeridian (top_left.lon > bottom_right.lon).
+ * Approximate the *visible* globe region as an OpenSearch geo_bounding_box.
+ * Works well for Mapbox GL JS globe/spherical views where getBounds() can be misleading.
+ *
+ * Returns:
+ *   { top_left: {lat, lon}, bottom_right: {lat, lon} }
+ *
+ * Note: may produce a dateline-crossing bbox (top_left.lon > bottom_right.lon).
  */
-function mapboxBoundsToOpenSearchCoords(bounds) {
-    const west = bounds.getWest();
-    const east = bounds.getEast();
-    const south = bounds.getSouth();
-    const north = bounds.getNorth();
+function visibleGlobeToOpenSearchBBox(map, stepPx = 32, screenEpsilonPx = 2.5) {
+    const canvas = map.getCanvas();
+    const W = canvas.clientWidth;
+    const H = canvas.clientHeight;
 
-    const clampLat = (v) => Math.max(-90, Math.min(90, v));
+    // Normalize lon to [0, 360)
+    const to360 = (lon) => ((lon % 360) + 360) % 360;
 
-    // Normalize to [-180, 180], preserving +180 when it occurs
-    const wrapLon = (lon) => {
-        let x = ((((lon + 180) % 360) + 360) % 360) - 180; // [-180, 180)
-        if (x === -180 && lon > 0) x = 180;               // keep +180
+    // Normalize lon to [-180, 180], preserving +180 (optional)
+    const to180 = (lon360) => {
+        let x = (((lon360 + 180) % 360) + 360) % 360 - 180; // [-180, 180)
+        if (x === -180 && lon360 > 180) x = 180;
         return x;
     };
 
-    const w = wrapLon(west);
-    const e = wrapLon(east);
+    const pts = [];
 
-    // Longitudinal span going eastward from w to e, in [0, 360)
-    const span = (e - w + 360) % 360;
+    // Sample a grid; keep only points that really lie on the globe surface
+    for (let y = 0; y <= H; y += stepPx) {
+        for (let x = 0; x <= W; x += stepPx) {
+            const p = { x, y };
+            const ll = map.unproject(p);       // candidate lng/lat
+            const p2 = map.project(ll);        // project back
+            const dx = p2.x - x;
+            const dy = p2.y - y;
+            if (Math.hypot(dx, dy) <= screenEpsilonPx) {
+                pts.push(ll);
+            }
+        }
+    }
 
-    // If span > 180, the shorter interpretation is the dateline-crossing box,
-    // so flip left/right (make left > right).
-    const leftLon = span > 180 ? e : w;
-    const rightLon = span > 180 ? w : e;
+    if (pts.length === 0) {
+        // Fallback to getBounds if sampling fails
+        const b = map.getBounds();
+        return {
+            top_left: { lat: b.getNorth(), lon: b.getWest() },
+            bottom_right: { lat: b.getSouth(), lon: b.getEast() },
+        };
+    }
+
+    // Lat bounds are straightforward
+    let minLat = 90, maxLat = -90;
+    const lons360 = [];
+
+    for (const ll of pts) {
+        if (ll.lat < minLat) minLat = ll.lat;
+        if (ll.lat > maxLat) maxLat = ll.lat;
+        lons360.push(to360(ll.lng));
+    }
+
+    // Compute the smallest longitude arc covering all points on a circle:
+    // find the largest gap between consecutive longitudes; choose the complement.
+    lons360.sort((a, b) => a - b);
+
+    let maxGap = -1;
+    let gapStartIndex = 0;
+
+    for (let i = 0; i < lons360.length; i++) {
+        const a = lons360[i];
+        const b = (i === lons360.length - 1) ? lons360[0] + 360 : lons360[i + 1];
+        const gap = b - a;
+        if (gap > maxGap) {
+            maxGap = gap;
+            gapStartIndex = i;
+        }
+    }
+
+    // Interval covering points is from end of largest gap to start of largest gap
+    const start360 = lons360[(gapStartIndex + 1) % lons360.length]; // beginning of kept arc
+    const end360 = lons360[gapStartIndex];                          // end of kept arc
+
+    // If start360 <= end360 => arc does not cross 0; else it crosses (dateline-style)
+    const crossesZero = start360 > end360;
+
+    const leftLon = to180(crossesZero ? start360 : start360);
+    const rightLon = to180(crossesZero ? end360 : end360);
 
     return {
-        top_left: { lat: clampLat(north), lon: leftLon },
-        bottom_right: { lat: clampLat(south), lon: rightLon },
+        top_left: { lat: maxLat, lon: leftLon },
+        bottom_right: { lat: minLat, lon: rightLon },
     };
 }
+
+
 
 map.on('moveend', function () {
     // This code will execute every time the map finishes moving
@@ -133,7 +191,7 @@ map.on('moveend', function () {
     //if (h3res != lastprecision) {
     //const bbox = map.getBounds();
 
-    const bbox = mapboxBoundsToOpenSearchCoords(map.getBounds());
+    const bbox = visibleGlobeToOpenSearchBBox(map);
     if ((h3res > 2 && JSON.stringify(lastbbox) != JSON.stringify(bbox)) || h3res != lastprecision) {
         lastbbox = bbox;
         queryrun($("#Query").val(), bbox.top_left.lat, bbox.top_left.lon, bbox.bottom_right.lat, bbox.bottom_right.lon, h3res);
@@ -872,7 +930,7 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
 
     var body;
     if (h3res > 2 && (lat1 == null || lat2 == null || lon1 == null || lon2 == null)) {
-        const bbox = mapboxBoundsToOpenSearchCoords(map.getBounds());
+        const bbox = visibleGlobeToOpenSearchBBox(map);
         lat1 = bbox.top_left.lat;
         lat2 = bbox.bottom_right.lat;
         lon1 = bbox.top_left.lon;

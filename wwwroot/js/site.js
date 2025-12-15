@@ -17,7 +17,7 @@ var geojson = JSON.parse('{ "type":"FeatureCollection","features":[] }');
 var fillPaint = JSON.parse('{ "type":"FeatureCollection","features":[] }');
 var maxDensity;
 var zoom = map.getZoom();
-var sqkm = calculateVisibleMapAreaInSqKm(map);
+var sqkm = bboxSurfaceAreaKm2(visibleGlobeToOpenSearchBBox(map));
 var h3res = getH3ResolutionForArea(sqkm / 10000);
 var lastprecision = 0;
 var lastbbox;
@@ -72,6 +72,45 @@ function normalizeLongitude(longitude) {
     // The formula: (longitude + 540) % 360 - 180
     return (longitude + 540) % 360 - 180;
 }
+
+/**
+ * Compute surface area (km²) of an OpenSearch geo_bounding_box-style rectangle
+ * on a spherical Earth.
+ *
+ * bbox = { top_left:{lat,lon}, bottom_right:{lat,lon} }
+ * Supports antimeridian-crossing boxes where top_left.lon > bottom_right.lon.
+ */
+function bboxSurfaceAreaKm2(bbox, earthRadiusKm = 6371.0088) {
+    const clampLat = (v) => Math.max(-90, Math.min(90, v));
+    const wrapLon = (lon) => {
+        let x = ((((lon + 180) % 360) + 360) % 360) - 180; // [-180, 180)
+        if (x === -180 && lon > 0) x = 180;                // keep +180 when relevant
+        return x;
+    };
+    const toRad = (deg) => (deg * Math.PI) / 180;
+
+    // Ensure north/south are correct even if caller swaps them
+    const northDeg = clampLat(Math.max(bbox.top_left.lat, bbox.bottom_right.lat));
+    const southDeg = clampLat(Math.min(bbox.top_left.lat, bbox.bottom_right.lat));
+
+    const leftDeg = wrapLon(bbox.top_left.lon);
+    const rightDeg = wrapLon(bbox.bottom_right.lon);
+
+    // Δλ in degrees, wrapped to [0, 360)
+    let dLonDeg = rightDeg - leftDeg;
+    if (dLonDeg < 0) dLonDeg += 360;
+
+    const north = toRad(northDeg);
+    const south = toRad(southDeg);
+    const dLon = toRad(dLonDeg);
+
+    // Area of lat-lon rectangle on a sphere: R^2 * Δλ * (sin φN − sin φS)
+    const area = earthRadiusKm * earthRadiusKm * dLon * (Math.sin(north) - Math.sin(south));
+    return Math.abs(area);
+}
+
+// Example:
+// const areaKm2 = bboxSurfaceAreaKm2(bbox);
 
 
 /**
@@ -176,7 +215,7 @@ map.on('moveend', function () {
     const newZoom = map.getZoom();
     zoom = newZoom;
 
-    sqkm = calculateVisibleMapAreaInSqKm(map);
+    sqkm = bboxSurfaceAreaKm2(visibleGlobeToOpenSearchBBox(map));
     h3res = getH3ResolutionForArea(sqkm / 10000);
 
     console.log('Map has finished moving.');
@@ -261,44 +300,6 @@ function fix(colorarray) {
         newcolors[i] = Math.ceil(newcolors[i]);
     }
     colors = newcolors.filter(distinct);
-}
-
-function calculateVisibleMapAreaInSqKm(map) {
-    // 1. Get the visible bounding box
-    const bounds = map.getBounds();
-
-    const sw = bounds.getSouthWest();
-    const ne = bounds.getNorthEast();
-
-    // 2. Define the four corners of the bounding box
-    // Note: GeoJSON Polygon format requires the first and last coordinate to be the same.
-    const coordinates = [
-        [sw.lng, sw.lat],
-        [sw.lng, ne.lat],
-        [ne.lng, ne.lat],
-        [ne.lng, sw.lat],
-        [sw.lng, sw.lat]
-    ];
-
-    // Create a GeoJSON Polygon Feature
-    const visiblePolygon = {
-        type: 'Feature',
-        geometry: {
-            type: 'Polygon',
-            coordinates: [coordinates]
-        },
-        properties: {}
-    };
-
-    // 3. Calculate area in square meters using turf.js
-    // turf.area() is the function you need for accurate area calculation.
-    // 
-    const areaInSquareMeters = turf.area(visiblePolygon);
-
-    // 4. Convert to square kilometers
-    const areaInSquareKilometers = areaInSquareMeters / 1000000;
-
-    return areaInSquareKilometers;
 }
 
 function normalizeRingAcrossAntimeridian(ring) {
@@ -918,7 +919,7 @@ function getCoverageBoundingBoxFromBuckets(
 }
 
 async function queryrun(q, lat1, lon1, lat2, lon2, p) {
-    sqkm = calculateVisibleMapAreaInSqKm(map);
+    sqkm = bboxSurfaceAreaKm2(visibleGlobeToOpenSearchBBox(map));
     h3res = getH3ResolutionForArea(sqkm / 10000);
 
     if (p != null) {

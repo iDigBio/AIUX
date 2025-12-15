@@ -20,6 +20,8 @@ var zoom = map.getZoom();
 var sqkm = calculateVisibleMapAreaInSqKm(map);
 var h3res = getH3ResolutionForArea(sqkm / 10000);
 var lastprecision = 0;
+var lastbbox;
+var lastquery;
 
 map.on('load', function () {
 
@@ -132,7 +134,11 @@ map.on('moveend', function () {
     //const bbox = map.getBounds();
 
     const bbox = mapboxBoundsToOpenSearchCoords(map.getBounds());
-    queryrun($("#Query").val(), bbox.top_left.lat, bbox.top_left.lon, bbox.bottom_right.lat, bbox.bottom_right.lon, h3res);
+    if ((h3res > 2 && JSON.stringify(lastbbox) != JSON.stringify(bbox)) || h3res != lastprecision) {
+        lastbbox = bbox;
+        queryrun($("#Query").val(), bbox.top_left.lat, bbox.top_left.lon, bbox.bottom_right.lat, bbox.bottom_right.lon, h3res);
+
+    }
     //}
 
 });
@@ -854,8 +860,24 @@ function getCoverageBoundingBoxFromBuckets(
 }
 
 async function queryrun(q, lat1, lon1, lat2, lon2, p) {
-    lastprecision = (p == null ? 2 : p)
+    sqkm = calculateVisibleMapAreaInSqKm(map);
+    h3res = getH3ResolutionForArea(sqkm / 10000);
+
+    if (p != null) {
+        lastprecision = p;
+    }
+    else {
+        lastprecision = h3res;
+    }
+
     var body;
+    if (h3res > 2 && (lat1 == null || lat2 == null || lon1 == null || lon2 == null)) {
+        const bbox = mapboxBoundsToOpenSearchCoords(map.getBounds());
+        lat1 = bbox.top_left.lat;
+        lat2 = bbox.bottom_right.lat;
+        lon1 = bbox.top_left.lon;
+        lon2 = bbox.bottom_right.lon;
+    }
 
     if (lastprecision != 2) {
 
@@ -944,11 +966,16 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
                     });
                 }
         
-                map.flyTo({
-                    center: [h3info.center.lon, h3info.center.lat],
-                    zoom: 3
-                });
         */
+        if (h3info.center.lat != null && p == 2 && lastquery != q) {
+            map.flyTo({
+                center: [h3info.center.lon, h3info.center.lat],
+                zoom: 3
+            });
+
+        }
+
+        lastquery = q;
 
         console.log(h3info);
         statusDiv.innerHTML =
@@ -970,7 +997,7 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
 $(document).ready(function () {
 
     $("#btnSearch").click(function () {
-        queryrun($("#Query").val());
+        queryrun($("#Query").val(), null, null, null, null, 2);
 
     });
 });

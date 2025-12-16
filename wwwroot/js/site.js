@@ -7,6 +7,7 @@ import chroma from 'https://unpkg.com/chroma-js@3.2.0/index.js';
 mapboxgl.accessToken = 'pk.eyJ1Ijoid2lsc290YyIsImEiOiJjaXc1NmR6cTUwMHBnMm5yMzhhNzRtMW52In0.ngUOA-6mkUX_6Udko7N0Tw';
 const map = new mapboxgl.Map({
     container: 'map',
+    //style: 'mapbox://styles/mapbox/light-v9',
     style: 'mapbox://styles/mapbox/light-v11',
     center: [-74.5, 40], // starting position [lng, lat]. Note that lat must be set between -90 and 90
     zoom: 9 // starting zoom
@@ -967,6 +968,7 @@ map.on('click', 'h3-cells-fill-layer', function (e) {
 });
 
 async function queryrun(q, lat1, lon1, lat2, lon2, p) {
+    map.resize(); //corrects issue with mouse cursor misalignment
     sqkm = bboxSurfaceAreaKm2(visibleGlobeToOpenSearchBBox(map));
     h3res = getH3ResolutionForArea(sqkm / 10000);
 

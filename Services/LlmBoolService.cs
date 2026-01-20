@@ -41,6 +41,7 @@ public sealed class LlmBoolService
             Tools = new List<VllmToolDefinition> { tool },
 
             // Force tool usage (instead of free-form text)
+            //ToolChoice = "required", ????
             ToolChoice = new Dictionary<string, object>
             {
                 ["type"] = "function",
@@ -133,92 +134,38 @@ public sealed class LlmBoolService
 
     private VllmToolDefinition BuildToolDefinition()
     {
-        // Minimal JSON Schema for the tool output.
-        // NOTE: vLLM llama3_json tool parser likes simple schemas.
-        Dictionary<string, object> astNodeSchema = new Dictionary<string, object>
+        object parameters = new
         {
-            ["oneOf"] = new object[]
+            type = "object",
+            additionalProperties = false,
+            properties = new
             {
-                new Dictionary<string, object>
+                size = new
                 {
-                    ["type"] = "object",
-                    ["properties"] = new Dictionary<string, object>
-                    {
-                        ["type"] = new Dictionary<string, object> { ["const"] = "and" },
-                        ["children"] = new Dictionary<string, object>
-                        {
-                            ["type"] = "array",
-                            ["items"] = new Dictionary<string, object> { ["$ref"] = "#/definitions/astNode" }
-                        }
-                    },
-                    ["required"] = new object[] { "type", "children" }
+                    type = "integer",
+                    minimum = 1,
+                    maximum = 500
                 },
-                new Dictionary<string, object>
+                query = new
                 {
-                    ["type"] = "object",
-                    ["properties"] = new Dictionary<string, object>
-                    {
-                        ["type"] = new Dictionary<string, object> { ["const"] = "term" },
-                        ["field"] = new Dictionary<string, object> { ["type"] = "string" },
-                        ["value"] = new Dictionary<string, object> { ["type"] = "string" }
-                    },
-                    ["required"] = new object[] { "type", "field", "value" }
-                },
-                new Dictionary<string, object>
-                {
-                    ["type"] = "object",
-                    ["properties"] = new Dictionary<string, object>
-                    {
-                        ["type"] = new Dictionary<string, object> { ["const"] = "range" },
-                        ["field"] = new Dictionary<string, object> { ["type"] = "string" },
-                        ["gte"] = new Dictionary<string, object> { ["type"] = "number" },
-                        ["lte"] = new Dictionary<string, object> { ["type"] = "number" }
-                    },
-                    ["required"] = new object[] { "type", "field" }
+                    type = "object",
+                    description = "Boolean AST root node. Must include 'type' and (usually) 'children'.",
+                    additionalProperties = true
                 }
-            }
-        };
-
-        Dictionary<string, object> parameters = new Dictionary<string, object>
-        {
-            ["type"] = "object",
-            ["properties"] = new Dictionary<string, object>
-            {
-                ["size"] = new Dictionary<string, object> { ["type"] = "integer" },
-                ["query"] = new Dictionary<string, object> { ["$ref"] = "#/definitions/astNode" }
             },
-            ["required"] = new object[] { "size", "query" },
-            ["definitions"] = new Dictionary<string, object>
-            {
-                ["astNode"] = astNodeSchema
-            }
+            required = new[] { "size", "query" }
         };
 
-        VllmToolDefinition tool = new VllmToolDefinition
+        return new VllmToolDefinition
         {
             Type = "function",
             Function = new VllmToolFunction
             {
                 Name = "build_boolean_query",
                 Description = "Build a boolean AST request for the search API",
-                Parameters = new VllmJsonSchema
-                {
-                    Type = "object",
-                    Properties = new Dictionary<string, object>
-                    {
-                        ["schema"] = parameters
-                    },
-                    Required = new List<string>()
-                }
+                Parameters = parameters
             }
         };
-
-        // IMPORTANT:
-        // Some OpenAI tool schema implementations expect "parameters" to be the JSON schema directly.
-        // But vLLM llama3_json has worked well when given a simple structure.
-        // If you want the strict OpenAI shape, I can provide that variant too.
-
-        return tool;
     }
 
     private int ReadInt(string key, int fallback)

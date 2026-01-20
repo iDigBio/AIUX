@@ -15,9 +15,11 @@ public sealed class VllmToolFunction
 
     public string Description { get; set; } = string.Empty;
 
-    public VllmJsonSchema Parameters { get; set; } = new VllmJsonSchema();
+    // IMPORTANT: raw JSON schema object
+    public object Parameters { get; set; } = new { };
 }
 
+/*
 public sealed class VllmJsonSchema
 {
     public string Type { get; set; } = "object";
@@ -26,3 +28,4 @@ public sealed class VllmJsonSchema
 
     public List<string> Required { get; set; } = new List<string>();
 }
+*/

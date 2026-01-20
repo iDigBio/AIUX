@@ -92,7 +92,7 @@ namespace prototype3.Controllers
 
         private async Task<IActionResult> ExecuteSearch(string index, OpenSearchGeoHexSearchRequest searchBody)
         {
-            var url = $"{index}/_search";
+            string url = $"{index}/_search";
 
             HttpResponseMessage response;
             try
@@ -110,7 +110,7 @@ namespace prototype3.Controllers
 
             if (!response.IsSuccessStatusCode)
             {
-                var errorText = await response.Content.ReadAsStringAsync();
+                string errorText = await response.Content.ReadAsStringAsync();
                 return StatusCode((int)response.StatusCode, new
                 {
                     error = "OpenSearch returned an error.",
@@ -119,7 +119,7 @@ namespace prototype3.Controllers
                 });
             }
 
-            var rawJson = await response.Content.ReadAsStringAsync();
+            string rawJson = await response.Content.ReadAsStringAsync();
             return Content(rawJson, "application/json");
         }
 

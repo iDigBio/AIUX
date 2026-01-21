@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.Configuration;
 using PromptToBoolMvc.Models;
 using PromptToBoolMvc.Models.BoolAst;
@@ -12,6 +13,169 @@ public sealed class LlmBoolService
     private readonly IConfiguration _configuration;
     private readonly JsonSerializerOptions _jsonOptions;
 
+/*
+    private static readonly Dictionary<string, string> FieldSynonyms = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        // Your common mismatch
+        ["country"] = "countrycode",
+        ["country_code"] = "countrycode",
+        ["countryCode"] = "countrycode",
+
+        // Optional future-proofing (add more as you see them in logs)
+        ["familyname"] = "family"
+    };
+*/
+
+    private static void NormalizeBooleanRequestJson(JsonNode rootNode)
+    {
+        JsonObject? obj = rootNode as JsonObject;
+        if (obj == null)
+        {
+            return;
+        }
+
+        if (obj.TryGetPropertyValue("query", out JsonNode? queryNode) && queryNode is JsonObject queryObj)
+        {
+            NormalizeAstNode(queryObj);
+        }
+    }
+
+    private static void EnsureTypeFirst(JsonObject node)
+    {
+        if (!node.TryGetPropertyValue("type", out JsonNode? typeNode) || typeNode == null)
+        {
+            return;
+        }
+
+        // If "type" is already first, do nothing.
+        IEnumerator<KeyValuePair<string, JsonNode?>> enumerator = node.GetEnumerator();
+        if (enumerator.MoveNext() && string.Equals(enumerator.Current.Key, "type", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        // Clone values so we never move nodes between parents.
+        JsonNode typeClone = typeNode.DeepClone();
+
+        List<KeyValuePair<string, JsonNode?>> otherProps = new List<KeyValuePair<string, JsonNode?>>();
+        foreach (KeyValuePair<string, JsonNode?> kvp in node)
+        {
+            if (string.Equals(kvp.Key, "type", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            JsonNode? clonedValue = kvp.Value == null ? null : kvp.Value.DeepClone();
+            otherProps.Add(new KeyValuePair<string, JsonNode?>(kvp.Key, clonedValue));
+        }
+
+        node.Clear();
+        node["type"] = typeClone;
+
+        foreach (KeyValuePair<string, JsonNode?> kvp in otherProps)
+        {
+            node[kvp.Key] = kvp.Value;
+        }
+    }
+
+
+    private static void NormalizeAstNode(JsonObject node)
+    {
+        // Normalize "type" first (helps safety when other keys come first)
+        string type = GetString(node, "type") ?? string.Empty;
+
+        // Normalize field name + synonyms
+        if (node.TryGetPropertyValue("field", out JsonNode? fieldNode) && fieldNode != null)
+        {
+            string? field = fieldNode.GetValue<string>();
+            if (!string.IsNullOrWhiteSpace(field))
+            {
+                string normalizedField = field.Trim();
+
+                // Lowercase canonical form (your fields are lowercase)
+                normalizedField = normalizedField.ToLowerInvariant();
+                /*
+
+                // Apply synonym mapping
+                if (FieldSynonyms.TryGetValue(normalizedField, out string? mapped))
+                {
+                    normalizedField = mapped;
+                }
+                */
+
+                node["field"] = normalizedField;
+            }
+        }
+
+        // Fix range nodes that come in as: { type:"range", field:"dqs", value:{ gte:0.8 } }
+        if (string.Equals(type, "range", StringComparison.OrdinalIgnoreCase))
+        {
+            if (node.TryGetPropertyValue("value", out JsonNode? valueNode) && valueNode is JsonObject valueObj)
+            {
+                CopyIfPresent(valueObj, node, "gte");
+                CopyIfPresent(valueObj, node, "lte");
+                CopyIfPresent(valueObj, node, "gt");
+                CopyIfPresent(valueObj, node, "lt");
+
+                // Remove wrapper to match your strict RangeNode model
+                node.Remove("value");
+            }
+        }
+
+        // Recurse on AND/OR children
+        if (string.Equals(type, "and", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(type, "or", StringComparison.OrdinalIgnoreCase))
+        {
+            if (node.TryGetPropertyValue("children", out JsonNode? childrenNode) && childrenNode is JsonArray arr)
+            {
+                for (int i = 0; i < arr.Count; i++)
+                {
+                    if (arr[i] is JsonObject childObj)
+                    {
+                        NormalizeAstNode(childObj);
+                    }
+                }
+            }
+        }
+
+        // Recurse on NOT child
+        if (string.Equals(type, "not", StringComparison.OrdinalIgnoreCase))
+        {
+            if (node.TryGetPropertyValue("child", out JsonNode? childNode) && childNode is JsonObject childObj)
+            {
+                NormalizeAstNode(childObj);
+            }
+        }
+
+        EnsureTypeFirst(node);
+    }
+
+    private static void CopyIfPresent(JsonObject from, JsonObject to, string key)
+    {
+        if (from.TryGetPropertyValue(key, out JsonNode? value) && value != null)
+        {
+            to[key] = value.DeepClone();
+        }
+    }
+
+    private static string? GetString(JsonObject obj, string prop)
+    {
+        if (!obj.TryGetPropertyValue(prop, out JsonNode? node) || node == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return node.GetValue<string>();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+
     public LlmBoolService(IHttpClientFactory httpClientFactory, IConfiguration configuration)
     {
         _httpClientFactory = httpClientFactory;
@@ -22,6 +186,7 @@ public sealed class LlmBoolService
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             WriteIndented = true
         };
+
     }
 
     public async Task<(BooleanSearchRequest? Query, string RawResponse, string? Error)> GenerateBooleanQueryAsync(
@@ -41,7 +206,8 @@ public sealed class LlmBoolService
             Tools = new List<VllmToolDefinition> { tool },
 
             // Force tool usage (instead of free-form text)
-            //ToolChoice = "required", ????
+            ToolChoice = "required",
+            /*
             ToolChoice = new Dictionary<string, object>
             {
                 ["type"] = "function",
@@ -50,6 +216,7 @@ public sealed class LlmBoolService
                     ["name"] = "build_boolean_query"
                 }
             },
+            */
             Messages = new List<VllmChatMessage>
             {
                 new VllmChatMessage { Role = "system", Content = sysPrompt },
@@ -90,27 +257,62 @@ public sealed class LlmBoolService
         }
 
         string argsJson = toolCall.Function.Arguments;
-
-        // Tool arguments should be a JSON string containing { "size":..., "query":... }
         BooleanSearchRequest? parsed = null;
+        string? error = null;
+        string? normalizedJson = null;
+
         try
         {
-            parsed = JsonSerializer.Deserialize<BooleanSearchRequest>(argsJson, _jsonOptions);
+            JsonNode? rootNode = JsonNode.Parse(argsJson);
+            if (rootNode == null)
+            {
+                error = "Tool arguments JSON parsed to null.";
+            }
+            else
+            {
+                // Normalize AST (field synonyms, range.value, type-first ordering, etc.)
+                NormalizeBooleanRequestJson(rootNode);
+
+                // Serialize normalized JSON for debugging & final deserialization
+                normalizedJson = rootNode.ToJsonString(new JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    WriteIndented = false
+                });
+
+                parsed = JsonSerializer.Deserialize<BooleanSearchRequest>(
+                    normalizedJson,
+                    _jsonOptions
+                );
+
+                if (parsed == null)
+                {
+                    error = "Parsed tool arguments were null after normalization.";
+                }
+                else
+                {
+                    // Enforce caller-provided size
+                    parsed.Size = request.Size;
+                }
+            }
         }
         catch (Exception ex)
         {
-            return (null, raw, "Failed to parse tool arguments into BooleanSearchRequest: " + ex.Message);
+            error =
+                "Failed to parse tool arguments into BooleanSearchRequest: "
+                + ex.Message
+                + (normalizedJson == null
+                    ? string.Empty
+                    : "\n\nNormalized JSON:\n" + normalizedJson);
         }
 
         if (parsed == null)
         {
-            return (null, raw, "Parsed tool arguments were null.");
+            return (null, raw, error ?? "Unknown parsing error.");
         }
 
-        // Optional: enforce size from input request
-        parsed.Size = request.Size;
-
         return (parsed, raw, null);
+
     }
 
     private string BuildSystemPrompt(bool strict)

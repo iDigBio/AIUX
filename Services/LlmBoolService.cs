@@ -7,24 +7,80 @@ using PromptToBoolMvc.Models.Vllm;
 
 namespace PromptToBoolMvc.Services;
 
+public static class LocationAstDetector
+{
+    private static readonly HashSet<string> LocationFields = new HashSet<string>(StringComparer.Ordinal)
+    {
+        // DwC-ish “location” constraints
+        "countrycode",
+        "stateprovince",
+        "county",
+        "municipality",
+        "locality",
+        "waterbody",
+        "island",
+        "islandgroup",
+        "continent",
+        "highergeography",
+        "verbatimlocality"
+        // add more if you want
+    };
+
+    public static bool ContainsLocationConstraint(AstNode node)
+    {
+        if (node is TermNode term)
+        {
+            return LocationFields.Contains(term.Field);
+        }
+
+        if (node is RangeNode range)
+        {
+            return LocationFields.Contains(range.Field);
+        }
+
+        if (node is AndNode andNode)
+        {
+            foreach (AstNode child in andNode.Children)
+            {
+                if (ContainsLocationConstraint(child)) return true;
+            }
+        }
+
+        if (node is OrNode orNode)
+        {
+            foreach (AstNode child in orNode.Children)
+            {
+                if (ContainsLocationConstraint(child)) return true;
+            }
+        }
+
+        if (node is NotNode notNode && notNode.Child != null)
+        {
+            return ContainsLocationConstraint(notNode.Child);
+        }
+
+        return false;
+    }
+}
+
+
 public sealed class LlmBoolService
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IConfiguration _configuration;
     private readonly JsonSerializerOptions _jsonOptions;
 
-/*
     private static readonly Dictionary<string, string> FieldSynonyms = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
         // Your common mismatch
-        ["country"] = "countrycode",
+        //["country"] = "countrycode", // country *is* a valid field
         ["country_code"] = "countrycode",
         ["countryCode"] = "countrycode",
+        ["state"] = "stateprovince",  // there is no state field
 
         // Optional future-proofing (add more as you see them in logs)
         ["familyname"] = "family"
     };
-*/
 
     private static void NormalizeBooleanRequestJson(JsonNode rootNode)
     {
@@ -94,14 +150,12 @@ public sealed class LlmBoolService
 
                 // Lowercase canonical form (your fields are lowercase)
                 normalizedField = normalizedField.ToLowerInvariant();
-                /*
 
                 // Apply synonym mapping
                 if (FieldSynonyms.TryGetValue(normalizedField, out string? mapped))
                 {
                     normalizedField = mapped;
                 }
-                */
 
                 node["field"] = normalizedField;
             }

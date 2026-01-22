@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using PromptToBoolMvc.Models;
+using PromptToBoolMvc.Models.BoolAst;
 using PromptToBoolMvc.Services;
 
 namespace PromptToBoolMvc.Controllers;
@@ -10,11 +11,13 @@ public sealed class PromptSearchController : ControllerBase
 {
     private readonly LlmBoolService _llmBoolService;
     private readonly BooleanSearchService _booleanSearchService;
+    private readonly IConfiguration _configuration;
 
-    public PromptSearchController(LlmBoolService llmBoolService, BooleanSearchService booleanSearchService)
+    public PromptSearchController(LlmBoolService llmBoolService, BooleanSearchService booleanSearchService, IConfiguration configuration)
     {
         _llmBoolService = llmBoolService;
         _booleanSearchService = booleanSearchService;
+        _configuration = configuration;
     }
 
     [HttpPost]
@@ -42,6 +45,18 @@ public sealed class PromptSearchController : ControllerBase
                 Error = llmError ?? "Unknown error generating query."
             });
         }
+
+        bool geoEnabled = _configuration.GetValue<bool>("GeoHex:Enabled");
+        if (geoEnabled && LocationAstDetector.ContainsLocationConstraint(query.Query))
+        {
+            query.Geohex = new GeoHexGridRequest
+            {
+                Field = _configuration["GeoHex:Field"] ?? "location",
+                Precision = _configuration.GetValue<int>("GeoHex:Precision"),
+                AggName = _configuration["GeoHex:AggName"] ?? "geohex"
+            };
+        }
+
 
         (System.Text.Json.JsonElement? results, string boolRaw, string? boolError)
             = await _booleanSearchService.ExecuteAsync(query, cancellationToken);

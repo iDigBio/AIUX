@@ -46,7 +46,8 @@ public sealed class PromptSearchController : ControllerBase
             });
         }
 
-        bool geoEnabled = _configuration.GetValue<bool>("GeoHex:Enabled");
+        //bool geoEnabled = _configuration.GetValue<bool>("GeoHex:Enabled");
+        bool geoEnabled = true;
         if (geoEnabled && LocationAstDetector.ContainsLocationConstraint(query.Query))
         {
             query.Geohex = new GeoHexGridRequest

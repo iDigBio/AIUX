@@ -927,12 +927,12 @@ function getCoverageBoundingBoxFromBuckets(
 }
 
 // Change the cursor to a pointer when the mouse is over the places layer.
-map.on('mouseenter', 'h3-cells-fill-layer', function() {
+map.on('mouseenter', 'h3-cells-fill-layer', function () {
     map.getCanvas().style.cursor = 'crosshair';
 });
 
 // Change it back to a pointer when it leaves.
-map.on('mouseleave', 'h3-cells-fill-layer', function() {
+map.on('mouseleave', 'h3-cells-fill-layer', function () {
     map.getCanvas().style.cursor = '';
 });
 
@@ -988,32 +988,14 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         lon2 = bbox.bottom_right.lon;
     }
 
-    if (lastprecision != 2) {
-
-        body = {
-            Query: q,
-            top_left: {
-                lat: lat1,
-                lon: lon1
-            },
-            bottom_right: {
-                Lat: lat2,
-                Lon: lon2
-            },
-            precision: lastprecision
-        }
+    body = {
+        Prompt: q,
+        Size: 25
     }
-    else {
-
-        body = {
-            Query: q,
-            precision: lastprecision
-        }
-    }
-
 
     try {
-        const response = await fetch('/api/geohexsearch/search', {
+        //const response = await fetch('/api/geohexsearch/search', {
+        const response = await fetch('/api/prompt-search', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'

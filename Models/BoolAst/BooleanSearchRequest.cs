@@ -4,8 +4,15 @@ namespace PromptToBoolMvc.Models.BoolAst;
 public sealed class GeoHexGridRequest
 {
     public string Field { get; set; } = "geopoint";
-    public int Precision { get; set; } = 2;      // 0..15
+    public int Precision { get; set; } = 2;
     public string AggName { get; set; } = "geohex";
+
+    // Optional controls
+    public int? Size { get; set; }
+    public int? ShardSize { get; set; }
+
+    // Whether to request aggregations only (Boolean API: geohexOnly=true)
+    public bool Only { get; set; } = false;
 }
 
 

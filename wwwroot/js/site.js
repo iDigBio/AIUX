@@ -241,7 +241,7 @@ map.on('moveend', function () {
     const bbox = visibleGlobeToOpenSearchBBox(map);
     if ((h3res > 2 && JSON.stringify(lastbbox) != JSON.stringify(bbox)) || h3res != lastprecision) {
         lastbbox = bbox;
-        queryrun($("#Query").val(), bbox.top_left.lat, bbox.top_left.lon, bbox.bottom_right.lat, bbox.bottom_right.lon, h3res);
+        queryrun(lastquery, bbox.top_left.lat, bbox.top_left.lon, bbox.bottom_right.lat, bbox.bottom_right.lon, h3res);
 
     }
     //}
@@ -630,7 +630,7 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
 
 function renderResults(data) {
     //total.value
-    const hits = data.hits.total.value;
+    const hits = data.results.hits.total.value;
 
     if (hits === 0) {
         resultsDiv.innerHTML =
@@ -988,14 +988,32 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         lon2 = bbox.bottom_right.lon;
     }
 
-    body = {
-        Prompt: q,
-        Size: 25
+    if (lastprecision != 2) {
+
+        body = {
+            Query: q,
+            top_left: {
+                lat: lat1,
+                lon: lon1
+            },
+            bottom_right: {
+                Lat: lat2,
+                Lon: lon2
+            },
+            precision: lastprecision
+        }
+    }
+    else {
+
+        body = {
+            Query: q,
+            precision: lastprecision
+        }
     }
 
+
     try {
-        //const response = await fetch('/api/geohexsearch/search', {
-        const response = await fetch('/api/prompt-search', {
+        const response = await fetch('http://localhost:5005/api/Search', {
             method: 'POST',
             headers: {
                 'Content-Type': 'application/json'
@@ -1087,10 +1105,118 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
 }
 
 
-$(document).ready(function () {
+async function promptrun(q) {
+    map.resize(); //corrects issue with mouse cursor misalignment
 
+    var body = {
+        Prompt: q
+    }
+
+    try {
+        const response = await fetch('/api/prompt-search', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify(body)
+        });
+
+        if (!response.ok) {
+            const errorText = await response.text();
+            statusDiv.innerHTML =
+                `<div class="alert alert-danger">
+                                OpenSearch error (HTTP ${response.status}):<br/>
+                                <pre>${escapeHtml(errorText)}</pre>
+                             </div>`;
+            return;
+        }
+
+        const data = await response.json();
+        //const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.aggregations.h3_grid.buckets);
+        //const geojson = buildH3GeoJsonFromBuckets(h3info, data.aggregations.h3_grid.buckets);
+        //const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.aggregations.h3_grid.buckets, h3info.center.lat, h3info.center.lon, 0.98);
+
+        const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.results.aggregations.geohex.buckets);
+        const geojson = buildH3GeoJsonFromBuckets(h3info, data.results.aggregations.geohex.buckets);
+        const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.results.aggregations.geohex.buckets, h3info.center.lat, h3info.center.lon, 0.98);
+
+        maxDensity = geojson.features
+            .filter(f => f.properties && f.properties.kind === 'cell')
+            .reduce((max, f) => {
+                const d = f.properties.docs_per_km2 || 0;
+                return d > max ? d : max;
+            }, 0);
+
+        console.log(h3info);
+        console.log(geojson);
+
+        renderResults(data);
+
+        if (h3info.bbox == null) return;
+
+        const bounds = [[opensearchbbox.bbox.bottom_right.lon, opensearchbbox.bbox.top_left.lat], [opensearchbbox.bbox.top_left.lon, opensearchbbox.bbox.bottom_right.lat]];
+
+        console.log(bounds);
+
+
+        //denormalizeArray(geojson.features);
+        map.getSource('h3-cells').setData(geojson);
+        //console.log(map.getLayer('h3-fill'));
+        //map.setPaintProperty('h3-fill',fillPaint);
+        if (lastquery != q) {
+            if (Math.abs(opensearchbbox.bbox.bottom_right.lon - opensearchbbox.bbox.top_left.lon) > 160 || Math.abs(opensearchbbox.bbox.top_left.lat - opensearchbbox.bbox.bottom_right.lat) > 65) {
+                map.flyTo({
+                    center: [h3info.center.lon, h3info.center.lat],
+                    zoom: 3
+                });
+            }
+            else {
+                map.fitBounds(bounds, {
+                    // Optional: Customize the animation and padding
+                    //padding: { top: 50, bottom: 50, left: 50, right: 50 }, // Add padding (in pixels)
+                    duration: 2000, // Animate over 2 seconds (2000ms)
+                    maxZoom: 14 // Don't zoom in closer than this level
+                });
+            }
+        }
+        /*
+        
+        if (h3info.center.lat != null && p == 2 && lastquery != q) {
+            map.flyTo({
+                center: [h3info.center.lon, h3info.center.lat],
+                zoom: 3
+            });
+
+        }
+        */
+
+        lastquery = data.generatedQuery;
+
+        console.log(h3info);
+        statusDiv.innerHTML =
+            `<div class="alert alert-info">
+                            Took ${data.took} ms, total hits: ${data.hits?.total?.value ?? 0}
+                         </div>`;
+    } catch (err) {
+        /*
+        statusDiv.innerHTML =
+            `<div class="alert alert-danger">
+                            Request failed: ${escapeHtml(err.toString())}
+                         </div>`;
+                         */
+        console.log(err);
+    }
+}
+
+$(document).ready(function () {
+/*
     $("#btnSearch").click(function () {
         queryrun($("#Query").val(), null, null, null, null, 2);
+
+    });
+*/
+    $("#btnSearch").click(function () {
+        promptrun($("#Query").val());
 
     });
 });

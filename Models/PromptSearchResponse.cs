@@ -1,13 +1,14 @@
 using System.Text.Json;
-using PromptToBoolMvc.Models.BoolAst;
+using PromptToBoolMvc.Models.BooleanApi;
 
 namespace PromptToBoolMvc.Models;
+
 
 public sealed class PromptSearchResponse
 {
     public string Prompt { get; set; } = string.Empty;
 
-    public BooleanSearchRequest? GeneratedQuery { get; set; }
+    public PromptBooleanEnvelope? GeneratedQuery { get; set; }
 
     public JsonElement? Results { get; set; }
 
@@ -15,3 +16,4 @@ public sealed class PromptSearchResponse
 
     public string? Error { get; set; }
 }
+

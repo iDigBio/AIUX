@@ -1,234 +1,17 @@
+using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Configuration;
 using PromptToBoolMvc.Models;
-using PromptToBoolMvc.Models.BoolAst;
 using PromptToBoolMvc.Models.Vllm;
 
 namespace PromptToBoolMvc.Services;
-
-public static class LocationAstDetector
-{
-    private static readonly HashSet<string> LocationFields = new HashSet<string>(StringComparer.Ordinal)
-    {
-        // DwC-ish “location” constraints
-        "countrycode",
-        "stateprovince",
-        "county",
-        "municipality",
-        "locality",
-        "waterbody",
-        "island",
-        "islandgroup",
-        "continent",
-        "highergeography",
-        "verbatimlocality"
-        // add more if you want
-    };
-
-    public static bool ContainsLocationConstraint(AstNode node)
-    {
-        if (node is TermNode term)
-        {
-            return LocationFields.Contains(term.Field);
-        }
-
-        if (node is RangeNode range)
-        {
-            return LocationFields.Contains(range.Field);
-        }
-
-        if (node is AndNode andNode)
-        {
-            foreach (AstNode child in andNode.Children)
-            {
-                if (ContainsLocationConstraint(child)) return true;
-            }
-        }
-
-        if (node is OrNode orNode)
-        {
-            foreach (AstNode child in orNode.Children)
-            {
-                if (ContainsLocationConstraint(child)) return true;
-            }
-        }
-
-        if (node is NotNode notNode && notNode.Child != null)
-        {
-            return ContainsLocationConstraint(notNode.Child);
-        }
-
-        return false;
-    }
-}
-
 
 public sealed class LlmBoolService
 {
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IConfiguration _configuration;
     private readonly JsonSerializerOptions _jsonOptions;
-
-    private static readonly Dictionary<string, string> FieldSynonyms = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-    {
-        // Your common mismatch
-        //["country"] = "countrycode", // country *is* a valid field
-        ["country_code"] = "countrycode",
-        ["countryCode"] = "countrycode",
-        ["state"] = "stateprovince",  // there is no state field
-
-        // Optional future-proofing (add more as you see them in logs)
-        ["familyname"] = "family"
-    };
-
-    private static void NormalizeBooleanRequestJson(JsonNode rootNode)
-    {
-        JsonObject? obj = rootNode as JsonObject;
-        if (obj == null)
-        {
-            return;
-        }
-
-        if (obj.TryGetPropertyValue("query", out JsonNode? queryNode) && queryNode is JsonObject queryObj)
-        {
-            NormalizeAstNode(queryObj);
-        }
-    }
-
-    private static void EnsureTypeFirst(JsonObject node)
-    {
-        if (!node.TryGetPropertyValue("type", out JsonNode? typeNode) || typeNode == null)
-        {
-            return;
-        }
-
-        // If "type" is already first, do nothing.
-        IEnumerator<KeyValuePair<string, JsonNode?>> enumerator = node.GetEnumerator();
-        if (enumerator.MoveNext() && string.Equals(enumerator.Current.Key, "type", StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        // Clone values so we never move nodes between parents.
-        JsonNode typeClone = typeNode.DeepClone();
-
-        List<KeyValuePair<string, JsonNode?>> otherProps = new List<KeyValuePair<string, JsonNode?>>();
-        foreach (KeyValuePair<string, JsonNode?> kvp in node)
-        {
-            if (string.Equals(kvp.Key, "type", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            JsonNode? clonedValue = kvp.Value == null ? null : kvp.Value.DeepClone();
-            otherProps.Add(new KeyValuePair<string, JsonNode?>(kvp.Key, clonedValue));
-        }
-
-        node.Clear();
-        node["type"] = typeClone;
-
-        foreach (KeyValuePair<string, JsonNode?> kvp in otherProps)
-        {
-            node[kvp.Key] = kvp.Value;
-        }
-    }
-
-
-    private static void NormalizeAstNode(JsonObject node)
-    {
-        // Normalize "type" first (helps safety when other keys come first)
-        string type = GetString(node, "type") ?? string.Empty;
-
-        // Normalize field name + synonyms
-        if (node.TryGetPropertyValue("field", out JsonNode? fieldNode) && fieldNode != null)
-        {
-            string? field = fieldNode.GetValue<string>();
-            if (!string.IsNullOrWhiteSpace(field))
-            {
-                string normalizedField = field.Trim();
-
-                // Lowercase canonical form (your fields are lowercase)
-                normalizedField = normalizedField.ToLowerInvariant();
-
-                // Apply synonym mapping
-                if (FieldSynonyms.TryGetValue(normalizedField, out string? mapped))
-                {
-                    normalizedField = mapped;
-                }
-
-                node["field"] = normalizedField;
-            }
-        }
-
-        // Fix range nodes that come in as: { type:"range", field:"dqs", value:{ gte:0.8 } }
-        if (string.Equals(type, "range", StringComparison.OrdinalIgnoreCase))
-        {
-            if (node.TryGetPropertyValue("value", out JsonNode? valueNode) && valueNode is JsonObject valueObj)
-            {
-                CopyIfPresent(valueObj, node, "gte");
-                CopyIfPresent(valueObj, node, "lte");
-                CopyIfPresent(valueObj, node, "gt");
-                CopyIfPresent(valueObj, node, "lt");
-
-                // Remove wrapper to match your strict RangeNode model
-                node.Remove("value");
-            }
-        }
-
-        // Recurse on AND/OR children
-        if (string.Equals(type, "and", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(type, "or", StringComparison.OrdinalIgnoreCase))
-        {
-            if (node.TryGetPropertyValue("children", out JsonNode? childrenNode) && childrenNode is JsonArray arr)
-            {
-                for (int i = 0; i < arr.Count; i++)
-                {
-                    if (arr[i] is JsonObject childObj)
-                    {
-                        NormalizeAstNode(childObj);
-                    }
-                }
-            }
-        }
-
-        // Recurse on NOT child
-        if (string.Equals(type, "not", StringComparison.OrdinalIgnoreCase))
-        {
-            if (node.TryGetPropertyValue("child", out JsonNode? childNode) && childNode is JsonObject childObj)
-            {
-                NormalizeAstNode(childObj);
-            }
-        }
-
-        EnsureTypeFirst(node);
-    }
-
-    private static void CopyIfPresent(JsonObject from, JsonObject to, string key)
-    {
-        if (from.TryGetPropertyValue(key, out JsonNode? value) && value != null)
-        {
-            to[key] = value.DeepClone();
-        }
-    }
-
-    private static string? GetString(JsonObject obj, string prop)
-    {
-        if (!obj.TryGetPropertyValue(prop, out JsonNode? node) || node == null)
-        {
-            return null;
-        }
-
-        try
-        {
-            return node.GetValue<string>();
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
 
     public LlmBoolService(IHttpClientFactory httpClientFactory, IConfiguration configuration)
     {
@@ -240,11 +23,16 @@ public sealed class LlmBoolService
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             WriteIndented = true
         };
-
     }
 
-    public async Task<(BooleanSearchRequest? Query, string RawResponse, string? Error)> GenerateBooleanQueryAsync(
+    /// <summary>
+    /// Ask the model to produce a tool call, and return the tool's raw arguments JSON string.
+    /// If priorToolArgsJson/priorBooleanApiError are provided, the model is asked to repair.
+    /// </summary>
+    public async Task<(string? ToolArgsJson, string RawResponse, string? Error)> GenerateToolArgsJsonAsync(
         PromptSearchRequest request,
+        string? priorToolArgsJson,
+        string? priorBooleanApiError,
         CancellationToken cancellationToken)
     {
         string modelName = _configuration["Vllm:Model"] ?? "meta-llama/Llama-3.3-70B-Instruct";
@@ -252,36 +40,48 @@ public sealed class LlmBoolService
 
         VllmToolDefinition tool = BuildToolDefinition();
 
+        List<VllmChatMessage> messages = new List<VllmChatMessage>
+        {
+            new VllmChatMessage { Role = "system", Content = sysPrompt }
+        };
+
+        if (!string.IsNullOrWhiteSpace(priorToolArgsJson) && !string.IsNullOrWhiteSpace(priorBooleanApiError))
+        {
+            // Repair instruction turn
+            string repairUser =
+                "The previous JSON you produced was rejected by the Boolean API.\n\n" +
+                "BOOLEAN API ERROR (verbatim):\n" +
+                priorBooleanApiError + "\n\n" +
+                "PREVIOUS JSON (verbatim):\n" +
+                priorToolArgsJson + "\n\n" +
+                "Fix ONLY the JSON so it is accepted. Return ONLY a tool call with corrected JSON arguments.\n" +
+                "Do not add explanations.";
+
+            messages.Add(new VllmChatMessage { Role = "user", Content = repairUser });
+        }
+        else
+        {
+            // First attempt: use the user's prompt
+            messages.Add(new VllmChatMessage { Role = "user", Content = request.Prompt });
+        }
+
         VllmChatRequest chatRequest = new VllmChatRequest
         {
             Model = modelName,
             Temperature = ReadDouble("Vllm:Temperature", 0.1),
-            MaxTokens = ReadInt("Vllm:MaxTokens", 600),
+            MaxTokens = ReadInt("Vllm:MaxTokens", 700),
             Tools = new List<VllmToolDefinition> { tool },
 
             // Force tool usage (instead of free-form text)
             ToolChoice = "required",
-            /*
-            ToolChoice = new Dictionary<string, object>
-            {
-                ["type"] = "function",
-                ["function"] = new Dictionary<string, object>
-                {
-                    ["name"] = "build_boolean_query"
-                }
-            },
-            */
-            Messages = new List<VllmChatMessage>
-            {
-                new VllmChatMessage { Role = "system", Content = sysPrompt },
-                new VllmChatMessage { Role = "user", Content = request.Prompt }
-            }
+
+            Messages = messages
         };
 
         HttpClient client = _httpClientFactory.CreateClient("vllm");
 
         string requestJson = JsonSerializer.Serialize(chatRequest, _jsonOptions);
-        using StringContent content = new StringContent(requestJson, System.Text.Encoding.UTF8, "application/json");
+        using StringContent content = new StringContent(requestJson, Encoding.UTF8, "application/json");
 
         using HttpResponseMessage resp = await client.PostAsync("/v1/chat/completions", content, cancellationToken);
         string raw = await resp.Content.ReadAsStringAsync(cancellationToken);
@@ -292,7 +92,7 @@ public sealed class LlmBoolService
         }
 
         VllmChatResponse? chatResponse = JsonSerializer.Deserialize<VllmChatResponse>(raw, _jsonOptions);
-        if (chatResponse == null || chatResponse.Choices.Count == 0)
+        if (chatResponse == null || chatResponse.Choices == null || chatResponse.Choices.Count == 0)
         {
             return (null, raw, "No choices returned from vLLM.");
         }
@@ -311,62 +111,18 @@ public sealed class LlmBoolService
         }
 
         string argsJson = toolCall.Function.Arguments;
-        BooleanSearchRequest? parsed = null;
-        string? error = null;
-        string? normalizedJson = null;
 
+        // Validate it is JSON (without transforming it)
         try
         {
-            JsonNode? rootNode = JsonNode.Parse(argsJson);
-            if (rootNode == null)
-            {
-                error = "Tool arguments JSON parsed to null.";
-            }
-            else
-            {
-                // Normalize AST (field synonyms, range.value, type-first ordering, etc.)
-                NormalizeBooleanRequestJson(rootNode);
-
-                // Serialize normalized JSON for debugging & final deserialization
-                normalizedJson = rootNode.ToJsonString(new JsonSerializerOptions
-                {
-                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                    WriteIndented = false
-                });
-
-                parsed = JsonSerializer.Deserialize<BooleanSearchRequest>(
-                    normalizedJson,
-                    _jsonOptions
-                );
-
-                if (parsed == null)
-                {
-                    error = "Parsed tool arguments were null after normalization.";
-                }
-                else
-                {
-                    // Enforce caller-provided size
-                    parsed.Size = request.Size;
-                }
-            }
+            using JsonDocument doc = JsonDocument.Parse(argsJson);
         }
         catch (Exception ex)
         {
-            error =
-                "Failed to parse tool arguments into BooleanSearchRequest: "
-                + ex.Message
-                + (normalizedJson == null
-                    ? string.Empty
-                    : "\n\nNormalized JSON:\n" + normalizedJson);
+            return (null, raw, "Tool arguments were not valid JSON: " + ex.Message);
         }
 
-        if (parsed == null)
-        {
-            return (null, raw, error ?? "Unknown parsing error.");
-        }
-
-        return (parsed, raw, null);
-
+        return (argsJson, raw, null);
     }
 
     private string BuildSystemPrompt(bool strict)
@@ -375,41 +131,127 @@ public sealed class LlmBoolService
             ? "You MUST return a valid tool call. Do NOT include explanations."
             : "Prefer a tool call. Do not include irrelevant text.";
 
+        // IMPORTANT: This is the contract you want the model to follow.
+        // - No function_score, no function, no value nodes.
+        // - Only allowed AST node types.
+        // - Country codes: ISO-3166-1 alpha-3 lowercase where applicable.
+        // - Include geohex_agg when the user asks for map/grid/heatmap/density.
         return
-            "You translate natural language biodiversity search prompts into a strict boolean AST JSON object.\n" +
-            "Return ONLY via the tool call named build_boolean_query.\n" +
-            strictLine + "\n" +
-            "Rules:\n" +
-            "- Use fields exactly as provided by the user if possible.\n" +
-            "- Term values are strings.\n" +
-            "- Ranges use numeric values and gte/lte/gt/lt.\n" +
-            "- If the user requests multiple constraints, combine them using 'and'.\n" +
-            "- If you are unsure of a field, omit it.\n" +
-            "- Do not hallucinate vector embeddings; only produce knn if the user explicitly asks for semantic similarity and provides a vector.\n";
+            "You translate natural language biodiversity search prompts into a Boolean API request JSON.\n" +
+            "Return ONLY via a tool call named build_boolean_query.\n" +
+            strictLine + "\n\n" +
+            "OUTPUT SHAPE (tool arguments) MUST be:\n" +
+            "{\n" +
+            "  \"query\": {\n" +
+            "    \"geohex_agg\": {\"field\":\"geopoint\",\"only\":false,\"precision\":2,\"size\":null,\"shardSize\":null} | null,\n" +
+            "    \"bounding_box\": {\"top_left\":{\"lat\":N,\"lon\":N},\"bottom_right\":{\"lat\":N,\"lon\":N}} | null,\n" +
+            "    \"size\": <integer>,\n" +
+            "    \"query\": <AST>\n" +
+            "  }\n" +
+            "}\n\n" +
+            "AST RULES:\n" +
+            "- Allowed node types ONLY: and, or, not, term, range, knn.\n" +
+            "- and/or nodes use: {\"type\":\"and\",\"children\":[...]}\n" +
+            "- not node uses: {\"type\":\"not\",\"child\":{...}}\n" +
+            "- term node uses: {\"type\":\"term\",\"field\":\"<field>\",\"value\":\"<string>\"}\n" +
+            "- range node uses: {\"type\":\"range\",\"field\":\"<field>\",\"gte\":N,\"lte\":N,\"gt\":N,\"lt\":N} (omit unused)\n" +
+            "- knn node uses: {\"type\":\"knn\",\"k\":N,\"numCandidates\":N,\"vector\":[...]} ONLY if user explicitly requests semantic similarity AND provides a vector.\n\n" +
+            "FIELD RULES:\n" +
+            "- Use only valid field names (examples: kingdom, phylum, class, order, family, genus, species, countrycode, stateprovince, county, geopoint).\n" +
+            "- Do NOT invent fields like \"state\".\n\n" +
+            "VALUE NORMALIZATION:\n" +
+            "- countrycode values should be ISO-3166-1 alpha-3 LOWERCASE when possible (e.g., \"usa\").\n" +
+            "- Use lowercase for taxon strings if unsure.\n\n" +
+            "MAP/GRID INTENT:\n" +
+            "- If the prompt asks for a map, density grid, hex grid, heatmap, or record density, include geohex_agg (field=\"geopoint\", precision=2, only=false).\n";
     }
 
     private VllmToolDefinition BuildToolDefinition()
     {
+        // Tool schema that matches the envelope you described: { query: { geohex_agg, bounding_box, size, query(ast) } }
         object parameters = new
         {
             type = "object",
             additionalProperties = false,
             properties = new
             {
-                size = new
-                {
-                    type = "integer",
-                    minimum = 1,
-                    maximum = 500
-                },
                 query = new
                 {
                     type = "object",
-                    description = "Boolean AST root node. Must include 'type' and (usually) 'children'.",
-                    additionalProperties = true
+                    additionalProperties = false,
+                    properties = new
+                    {
+                        geohex_agg = new
+                        {
+                            anyOf = new object[]
+                            {
+                                new
+                                {
+                                    type = "object",
+                                    additionalProperties = false,
+                                    properties = new
+                                    {
+                                        field = new { type = "string" },
+                                        only = new { type = "boolean" },
+                                        precision = new { type = "integer", minimum = 0, maximum = 15 },
+                                        size = new { type = new[] { "integer", "null" } },
+                                        shardSize = new { type = new[] { "integer", "null" } }
+                                    },
+                                    required = new[] { "field", "only", "precision" }
+                                },
+                                new { type = "null" }
+                            }
+                        },
+                        bounding_box = new
+                        {
+                            anyOf = new object[]
+                            {
+                                new
+                                {
+                                    type = "object",
+                                    additionalProperties = false,
+                                    properties = new
+                                    {
+                                        top_left = new
+                                        {
+                                            type = "object",
+                                            additionalProperties = false,
+                                            properties = new
+                                            {
+                                                lat = new { type = "number" },
+                                                lon = new { type = "number" }
+                                            },
+                                            required = new[] { "lat", "lon" }
+                                        },
+                                        bottom_right = new
+                                        {
+                                            type = "object",
+                                            additionalProperties = false,
+                                            properties = new
+                                            {
+                                                lat = new { type = "number" },
+                                                lon = new { type = "number" }
+                                            },
+                                            required = new[] { "lat", "lon" }
+                                        }
+                                    },
+                                    required = new[] { "top_left", "bottom_right" }
+                                },
+                                new { type = "null" }
+                            }
+                        },
+                        size = new { type = "integer", minimum = 0, maximum = 10000 },
+                        query = new
+                        {
+                            type = "object",
+                            description = "AST root node",
+                            additionalProperties = true
+                        }
+                    },
+                    required = new[] { "size", "query" }
                 }
             },
-            required = new[] { "size", "query" }
+            required = new[] { "query" }
         };
 
         return new VllmToolDefinition
@@ -418,7 +260,7 @@ public sealed class LlmBoolService
             Function = new VllmToolFunction
             {
                 Name = "build_boolean_query",
-                Description = "Build a boolean AST request for the search API",
+                Description = "Build a Boolean API request body (envelope + AST).",
                 Parameters = parameters
             }
         };

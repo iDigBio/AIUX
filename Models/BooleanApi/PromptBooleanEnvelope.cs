@@ -24,7 +24,7 @@ public sealed class BooleanApiQueryBody
 
     // This is your boolean AST
     [JsonPropertyName("query")]
-    public AstNode Query { get; set; } = new AndNode();
+    public AstNode query { get; set; } = new AndNode();
 }
 
 public sealed class GeoHexAggRequest

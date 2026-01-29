@@ -1,7 +1,6 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
-using PromptToBoolMvc.Models.BooleanApi;
 
 namespace PromptToBoolMvc.Services;
 
@@ -16,41 +15,30 @@ public sealed class BooleanSearchService
         _configuration = configuration;
     }
 
-    public async Task<(JsonElement? Results, string RawResponse, string? Error)> ExecuteAsync(
-        PromptBooleanEnvelope envelope,
-        CancellationToken cancellationToken)
-    {
-        JsonSerializerOptions jsonOptions = new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            WriteIndented = true
-        };
-
-        string json = JsonSerializer.Serialize(envelope, jsonOptions);
-        return await ExecuteRawJsonAsync(json, cancellationToken);
-    }
-
     /// <summary>
-    /// Posts the exact JSON body to the Boolean API (no model re-serialization).
+    /// POST the raw JSON body directly to the Boolean API. No model binding needed here.
     /// </summary>
     public async Task<(JsonElement? Results, string RawResponse, string? Error)> ExecuteRawJsonAsync(
-        string jsonBody,
+        string requestJson,
         CancellationToken cancellationToken)
     {
         string searchPath = _configuration["BooleanApi:SearchPath"] ?? "/api/Search";
+
         HttpClient client = _httpClientFactory.CreateClient("boolapi");
 
-        using StringContent content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
+        using StringContent content = new StringContent(requestJson, Encoding.UTF8, "application/json");
         using HttpResponseMessage resp = await client.PostAsync(searchPath, content, cancellationToken);
 
         string raw = await resp.Content.ReadAsStringAsync(cancellationToken);
 
         if (!resp.IsSuccessStatusCode)
         {
-            // Return the body as the error payload so the LLM can repair from it.
-            string msg = string.IsNullOrWhiteSpace(raw)
-                ? ("Boolean API request failed: " + resp.StatusCode)
-                : raw;
+            // Return the raw body so the controller can feed it back to the LLM repair loop.
+            string msg =
+                "Boolean API request failed: " +
+                ((int)resp.StatusCode).ToString() +
+                " " + (resp.ReasonPhrase ?? string.Empty) +
+                "\n" + raw;
 
             return (null, raw, msg);
         }

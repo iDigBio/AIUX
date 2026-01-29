@@ -1,4 +1,6 @@
+using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Configuration;
 using PromptToBoolMvc.Models;
 using PromptToBoolMvc.Models.Vllm;
@@ -24,19 +26,15 @@ public sealed class LlmBoolService
     }
 
     /// <summary>
-    /// Ask vLLM to produce a tool call, and return the raw tool arguments JSON string.
-    /// We do NOT deserialize/normalize here (the Boolean API is the validator).
+    /// Ask the model to produce a tool call, and return the tool's raw arguments JSON string.
+    /// If priorToolArgsJson/priorBooleanApiError are provided, the model is asked to repair.
     /// </summary>
     public async Task<(string? ToolArgsJson, string RawResponse, string? Error)> GenerateToolArgsJsonAsync(
         PromptSearchRequest request,
-        string? feedback,
+        string? priorToolArgsJson,
+        string? priorBooleanApiError,
         CancellationToken cancellationToken)
     {
-        if (request == null || string.IsNullOrWhiteSpace(request.Prompt))
-        {
-            return (null, string.Empty, "Prompt is required.");
-        }
-
         string modelName = _configuration["Vllm:Model"] ?? "meta-llama/Llama-3.3-70B-Instruct";
         string sysPrompt = BuildSystemPrompt(request.Strict);
 
@@ -44,22 +42,27 @@ public sealed class LlmBoolService
 
         List<VllmChatMessage> messages = new List<VllmChatMessage>
         {
-            new VllmChatMessage { Role = "system", Content = sysPrompt },
-            new VllmChatMessage { Role = "user", Content = request.Prompt }
+            new VllmChatMessage { Role = "system", Content = sysPrompt }
         };
 
-        if (!string.IsNullOrWhiteSpace(feedback))
+        if (!string.IsNullOrWhiteSpace(priorToolArgsJson) && !string.IsNullOrWhiteSpace(priorBooleanApiError))
         {
-            // Feed Boolean API errors back to the model to repair the exact JSON shape.
-            messages.Add(new VllmChatMessage
-            {
-                Role = "user",
-                Content =
-                    "The previous query failed validation/execution. " +
-                    "Fix the JSON and call build_boolean_query again. " +
-                    "Here is the error/output to repair against:\n" +
-                    feedback
-            });
+            // Repair instruction turn
+            string repairUser =
+                "The previous JSON you produced was rejected by the Boolean API.\n\n" +
+                "BOOLEAN API ERROR (verbatim):\n" +
+                priorBooleanApiError + "\n\n" +
+                "PREVIOUS JSON (verbatim):\n" +
+                priorToolArgsJson + "\n\n" +
+                "Fix ONLY the JSON so it is accepted. Return ONLY a tool call with corrected JSON arguments.\n" +
+                "Do not add explanations.";
+
+            messages.Add(new VllmChatMessage { Role = "user", Content = repairUser });
+        }
+        else
+        {
+            // First attempt: use the user's prompt
+            messages.Add(new VllmChatMessage { Role = "user", Content = request.Prompt });
         }
 
         VllmChatRequest chatRequest = new VllmChatRequest
@@ -69,15 +72,16 @@ public sealed class LlmBoolService
             MaxTokens = ReadInt("Vllm:MaxTokens", 700),
             Tools = new List<VllmToolDefinition> { tool },
 
-            // Force tool usage
+            // Force tool usage (instead of free-form text)
             ToolChoice = "required",
+
             Messages = messages
         };
 
         HttpClient client = _httpClientFactory.CreateClient("vllm");
 
         string requestJson = JsonSerializer.Serialize(chatRequest, _jsonOptions);
-        using StringContent content = new StringContent(requestJson, System.Text.Encoding.UTF8, "application/json");
+        using StringContent content = new StringContent(requestJson, Encoding.UTF8, "application/json");
 
         using HttpResponseMessage resp = await client.PostAsync("/v1/chat/completions", content, cancellationToken);
         string raw = await resp.Content.ReadAsStringAsync(cancellationToken);
@@ -94,6 +98,7 @@ public sealed class LlmBoolService
         }
 
         VllmAssistantMessage msg = chatResponse.Choices[0].Message;
+
         if (msg.ToolCalls == null || msg.ToolCalls.Count == 0)
         {
             return (null, raw, "Model did not produce a tool call.");
@@ -106,9 +111,15 @@ public sealed class LlmBoolService
         }
 
         string argsJson = toolCall.Function.Arguments;
-        if (string.IsNullOrWhiteSpace(argsJson))
+
+        // Validate it is JSON (without transforming it)
+        try
         {
-            return (null, raw, "Tool arguments were empty.");
+            using JsonDocument doc = JsonDocument.Parse(argsJson);
+        }
+        catch (Exception ex)
+        {
+            return (null, raw, "Tool arguments were not valid JSON: " + ex.Message);
         }
 
         return (argsJson, raw, null);
@@ -120,37 +131,50 @@ public sealed class LlmBoolService
             ? "You MUST return a valid tool call. Do NOT include explanations."
             : "Prefer a tool call. Do not include irrelevant text.";
 
+        // IMPORTANT: This is the contract you want the model to follow.
+        // - No function_score, no function, no value nodes.
+        // - Only allowed AST node types.
+        // - Country codes: ISO-3166-1 alpha-3 lowercase where applicable.
+        // - Include geohex_agg when the user asks for map/grid/heatmap/density.
         return
-            "You translate a natural language biodiversity prompt into the EXACT JSON body for our Boolean API prompt query.\n" +
-            "Return ONLY via the tool call named build_boolean_query.\n" +
+            "You translate natural language biodiversity search prompts into a Boolean API request JSON.\n" +
+            "Return ONLY via a tool call named build_boolean_query.\n" +
             strictLine + "\n\n" +
-            "Output JSON SHAPE (tool arguments) MUST be:\n" +
+            "OUTPUT SHAPE (tool arguments) MUST be:\n" +
             "{\n" +
             "  \"query\": {\n" +
-            "    \"geohex_agg\": { \"field\":\"geopoint\", \"only\": false, \"precision\": 2, \"size\": null, \"shardSize\": null } | null,\n" +
-            "    \"bounding_box\": { \"top_left\": {\"lat\": <num>, \"lon\": <num>}, \"bottom_right\": {\"lat\": <num>, \"lon\": <num>} } | null,\n" +
-            "    \"size\": <int>,\n" +
-            "    \"query\": <BOOLEAN AST ROOT NODE>\n" +
+            "    \"geohex_agg\": {\"field\":\"geopoint\",\"only\":false,\"precision\":2,\"size\":null,\"shardSize\":null} | null,\n" +
+            "    \"bounding_box\": {\"top_left\":{\"lat\":N,\"lon\":N},\"bottom_right\":{\"lat\":N,\"lon\":N}} | null,\n" +
+            "    \"size\": <integer>,\n" +
+            "    \"query\": <AST>\n" +
             "  }\n" +
             "}\n\n" +
-            "BOOLEAN AST NODE TYPES allowed: and, or, not, term, range, knn.\n" +
-            "Rules:\n" +
-            "- Always use lowercase field names.\n" +
-            "- term.value is a string.\n" +
-            "- range uses gte/lte/gt/lt numeric fields (no nested value object).\n" +
-            "- If user asks for a map/grid/heatmap/density, include geohex_agg (field geopoint).\n" +
-            "- If you don't know a bounding box, set bounding_box to null.\n";
+            "AST RULES:\n" +
+            "- Allowed node types ONLY: and, or, not, term, range, knn.\n" +
+            "- and/or nodes use: {\"type\":\"and\",\"children\":[...]}\n" +
+            "- not node uses: {\"type\":\"not\",\"child\":{...}}\n" +
+            "- term node uses: {\"type\":\"term\",\"field\":\"<field>\",\"value\":\"<string>\"}\n" +
+            "- range node uses: {\"type\":\"range\",\"field\":\"<field>\",\"gte\":N,\"lte\":N,\"gt\":N,\"lt\":N} (omit unused)\n" +
+            "- knn node uses: {\"type\":\"knn\",\"k\":N,\"numCandidates\":N,\"vector\":[...]} ONLY if user explicitly requests semantic similarity AND provides a vector.\n\n" +
+            "FIELD RULES:\n" +
+            "- Use only valid field names (examples: kingdom, phylum, class, order, family, genus, species, countrycode, stateprovince, county, geopoint).\n" +
+            "- Do NOT invent fields like \"state\".\n\n" +
+            "VALUE NORMALIZATION:\n" +
+            "- countrycode values should be ISO-3166-1 alpha-3 LOWERCASE when possible (e.g., \"usa\").\n" +
+            "- Use lowercase for taxon strings if unsure.\n\n" +
+            "MAP/GRID INTENT:\n" +
+            "- If the prompt asks for a map, density grid, hex grid, heatmap, or record density, include geohex_agg (field=\"geopoint\", precision=2, only=false).\n";
     }
 
     private VllmToolDefinition BuildToolDefinition()
     {
+        // Tool schema that matches the envelope you described: { query: { geohex_agg, bounding_box, size, query(ast) } }
         object parameters = new
         {
             type = "object",
             additionalProperties = false,
             properties = new
             {
-                // Tool args root must contain "query"
                 query = new
                 {
                     type = "object",
@@ -161,94 +185,67 @@ public sealed class LlmBoolService
                         {
                             anyOf = new object[]
                             {
-                            new
-                            {
-                                type = "object",
-                                additionalProperties = false,
-                                properties = new
+                                new
                                 {
-                                    field = new { type = "string" },
-                                    only = new { type = "boolean" },
-                                    precision = new { type = "integer", minimum = 0, maximum = 15 },
-                                    shardSize = new { type = new[] { "integer", "null" } },
-                                    size = new { type = new[] { "integer", "null" } }
+                                    type = "object",
+                                    additionalProperties = false,
+                                    properties = new
+                                    {
+                                        field = new { type = "string" },
+                                        only = new { type = "boolean" },
+                                        precision = new { type = "integer", minimum = 0, maximum = 15 },
+                                        size = new { type = new[] { "integer", "null" } },
+                                        shardSize = new { type = new[] { "integer", "null" } }
+                                    },
+                                    required = new[] { "field", "only", "precision" }
                                 },
-                                required = new[] { "field", "only", "precision" }
-                            },
-                            new { type = "null" }
+                                new { type = "null" }
                             }
                         },
-
                         bounding_box = new
                         {
                             anyOf = new object[]
                             {
-                            new
-                            {
-                                type = "object",
-                                additionalProperties = false,
-                                properties = new
+                                new
                                 {
-                                    top_left = new
+                                    type = "object",
+                                    additionalProperties = false,
+                                    properties = new
                                     {
-                                        type = "object",
-                                        additionalProperties = false,
-                                        properties = new
+                                        top_left = new
                                         {
-                                            lat = new { type = "number" },
-                                            lon = new { type = "number" }
+                                            type = "object",
+                                            additionalProperties = false,
+                                            properties = new
+                                            {
+                                                lat = new { type = "number" },
+                                                lon = new { type = "number" }
+                                            },
+                                            required = new[] { "lat", "lon" }
                                         },
-                                        required = new[] { "lat", "lon" }
+                                        bottom_right = new
+                                        {
+                                            type = "object",
+                                            additionalProperties = false,
+                                            properties = new
+                                            {
+                                                lat = new { type = "number" },
+                                                lon = new { type = "number" }
+                                            },
+                                            required = new[] { "lat", "lon" }
+                                        }
                                     },
-                                    bottom_right = new
-                                    {
-                                        type = "object",
-                                        additionalProperties = false,
-                                        properties = new
-                                        {
-                                            lat = new { type = "number" },
-                                            lon = new { type = "number" }
-                                        },
-                                        required = new[] { "lat", "lon" }
-                                    }
+                                    required = new[] { "top_left", "bottom_right" }
                                 },
-                                required = new[] { "top_left", "bottom_right" }
-                            },
-                            new { type = "null" }
+                                new { type = "null" }
                             }
                         },
-
                         size = new { type = "integer", minimum = 0, maximum = 10000 },
-
-                        // AST root node
                         query = new
                         {
                             type = "object",
-                            additionalProperties = true,
-                            properties = new
-                            {
-                                type = new { type = "string", @enum = new[] { "and", "or", "not", "term", "range", "knn" } },
-
-                                // boolean nodes
-                                children = new { type = "array", items = new { type = "object" } },
-                                child = new { type = "object" },
-
-                                // term
-                                field = new { type = "string" },
-                                value = new { type = "string" },
-
-                                // range
-                                gte = new { type = "number" },
-                                lte = new { type = "number" },
-                                gt = new { type = "number" },
-                                lt = new { type = "number" },
-
-                                // knn
-                                k = new { type = "integer" },
-                                numCandidates = new { type = "integer" },
-                                vector = new { type = "array", items = new { type = "number" } }
-                            },
-                            required = new[] { "type" }
+                            description = "AST root node",
+                            additionalProperties = true
                         }
                     },
                     required = new[] { "size", "query" }
@@ -263,13 +260,11 @@ public sealed class LlmBoolService
             Function = new VllmToolFunction
             {
                 Name = "build_boolean_query",
-                Description = "Build the exact JSON body for the Boolean API (envelope with query + AST).",
+                Description = "Build a Boolean API request body (envelope + AST).",
                 Parameters = parameters
             }
         };
     }
-
-
 
     private int ReadInt(string key, int fallback)
     {

@@ -24,6 +24,135 @@ var lastprecision = 0;
 var lastbbox;
 var lastquery;
 
+/**
+ * Build a Bootstrap 5.1 "row" div containing compact key/value badges
+ * for the *root* properties shown in your markup, given a record JSON.
+ *
+ * Usage:
+ *   const el = buildRecordRow(recordJson);
+ *   container.appendChild(el);
+ *
+ * For a list:
+ *   renderRecordRows(container, recordsArray);
+ */
+
+/** @param {any} v */
+function fmt(v) {
+    if (v === null || v === undefined) return "";
+    if (typeof v === "boolean") return v ? "true" : "false";
+    if (typeof v === "number") return String(v);
+    if (typeof v === "string") return v;
+    // keep it compact for objects/arrays (we're only showing root props)
+    try { return JSON.stringify(v); } catch { return String(v); }
+}
+
+/** @param {string} text */
+function span(text, className) {
+    const s = document.createElement("span");
+    if (className) s.className = className;
+    s.textContent = text;
+    return s;
+}
+
+/** @param {string} key */
+function badge(key) {
+    const b = document.createElement("span");
+    b.className = "badge bg-secondary";
+    b.textContent = key;
+    return b;
+}
+
+/**
+ * @param {Record<string, any>} rec
+ * @param {Array<string|{key:string, value?:any}>} fields
+ */
+function addPairs(container, rec, fields) {
+    for (let i = 0; i < fields.length; i++) {
+        const f = fields[i];
+        const key = typeof f === "string" ? f : f.key;
+        const value = typeof f === "string" ? rec?.[key] : (f.value ?? rec?.[key]);
+
+        container.appendChild(badge(key));
+        container.appendChild(span(fmt(value), "text-break"));
+    }
+}
+
+/**
+ * Creates one "row" element for one record.
+ * @param {Record<string, any>} rec
+ * @returns {HTMLDivElement}
+ */
+function buildRecordRow(rec) {
+    const row = document.createElement("div");
+    row.className = "row g-2 align-items-start";
+
+    const col1 = document.createElement("div");
+    col1.className = "col-12 col-md";
+    const col1Wrap = document.createElement("div");
+    col1Wrap.className = "d-flex flex-wrap gap-1";
+    addPairs(col1Wrap, rec, ["recordset", "uuid", "occurrenceid", "etag", "datasetid"]);
+    col1.appendChild(col1Wrap);
+
+    const col2 = document.createElement("div");
+    col2.className = "col-12 col-md";
+    const col2Wrap = document.createElement("div");
+    col2Wrap.className = "d-flex flex-wrap gap-1";
+    addPairs(col2Wrap, rec, ["scientificname", "canonicalname", "taxonomicstatus", "taxonrank", "taxonid"]);
+    col2.appendChild(col2Wrap);
+
+    const col3 = document.createElement("div");
+    col3.className = "col-12 col-md";
+    const col3Wrap = document.createElement("div");
+    col3Wrap.className = "d-flex flex-wrap gap-1";
+    addPairs(col3Wrap, rec, ["country", "countrycode", "continent", "stateprovince", "locality", "waterbody"]);
+    col3.appendChild(col3Wrap);
+
+    const col4 = document.createElement("div");
+    col4.className = "col-12";
+    const col4Wrap = document.createElement("div");
+    col4Wrap.className = "d-flex flex-wrap gap-1";
+    addPairs(col4Wrap, rec, [
+        "institutioncode",
+        "collectioncode",
+        "catalognumber",
+        "recordnumber",
+        "collector",
+        "basisofrecord",
+        "datemodified",
+        "dqs",
+        "hasImage",
+        "hasMedia"
+    ]);
+    col4.appendChild(col4Wrap);
+
+    const col5 = document.createElement("div");
+    col5.className = "col-12";
+    const col5Wrap = document.createElement("div");
+    col5Wrap.className = "d-flex flex-wrap gap-1";
+    addPairs(col5Wrap, rec, ["verbatimlocality"]);
+    col5.appendChild(col5Wrap);
+
+    row.appendChild(col1);
+    row.appendChild(col2);
+    row.appendChild(col3);
+    row.appendChild(col4);
+    row.appendChild(col5);
+
+    return row;
+}
+
+/**
+ * Render many records into a container (clears container first).
+ * @param {HTMLElement} container
+ * @param {Array<Record<string, any>>} records
+ */
+function renderRecordRows(container, records) {
+    container.textContent = "";
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < records.length; i++) frag.appendChild(buildRecordRow(records[i]));
+    container.appendChild(frag);
+}
+
 map.on('load', function () {
 
     map.addSource('h3-cells', {
@@ -628,7 +757,25 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
     };
 }
 
-function renderResults(data) {
+function apiResults(data) {
+    //total.value
+    //const hits = data.results.hits.total.value;
+    const hits = data.hits.total.value;
+
+    if (hits === 0) {
+        resultsDiv.innerHTML =
+            `<div class="alert alert-warning">No results found.</div>`;
+        return;
+    }
+    else {
+        resultsDiv.innerHTML =
+            `<div class="alert alert-warning">` + hits + `</div>`;
+        return;
+
+    }
+}
+
+function promptResults(data) {
     //total.value
     const hits = data.results.hits.total.value;
 
@@ -989,26 +1136,23 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
     }
 
     if (lastprecision != 2) {
+        body = q;
+        body.Query.bounding_box = body.Query.bounding_box || {};
 
-        body = {
-            Query: q,
-            top_left: {
-                lat: lat1,
-                lon: lon1
-            },
-            bottom_right: {
-                Lat: lat2,
-                Lon: lon2
-            },
-            precision: lastprecision
-        }
+        body.Query.bounding_box.top_left = {
+            lat: lat1,
+            lon: lon1
+        };
+        body.Query.bounding_box.bottom_right = {
+            lat: lat2,
+            lon: lon2
+        };
+        
+        body.Query.geohex_agg.precision = lastprecision;
     }
     else {
-
-        body = {
-            Query: q,
-            precision: lastprecision
-        }
+        body = lastquery;
+        body.Query.geohex_agg.precision = lastprecision;
     }
 
 
@@ -1032,9 +1176,9 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         }
 
         const data = await response.json();
-        const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.aggregations.h3_grid.buckets);
-        const geojson = buildH3GeoJsonFromBuckets(h3info, data.aggregations.h3_grid.buckets);
-        const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.aggregations.h3_grid.buckets, h3info.center.lat, h3info.center.lon, 0.98);
+        const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.aggregations.geohex.buckets);
+        const geojson = buildH3GeoJsonFromBuckets(h3info, data.aggregations.geohex.buckets);
+        const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.aggregations.geohex.buckets, h3info.center.lat, h3info.center.lon, 0.98);
 
         maxDensity = geojson.features
             .filter(f => f.properties && f.properties.kind === 'cell')
@@ -1046,7 +1190,7 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         console.log(h3info);
         console.log(geojson);
 
-        renderResults(data);
+        apiResults(data);
 
         if (h3info.bbox == null) return;
 
@@ -1089,10 +1233,25 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         lastquery = q;
 
         console.log(h3info);
-        statusDiv.innerHTML =
-            `<div class="alert alert-info">
-                            Took ${data.took} ms, total hits: ${data.hits?.total?.value ?? 0}
-                         </div>`;
+        //data.results.hits.total.value
+
+        if (data.results == null) {
+            const totalHits = data.hits?.total?.value;
+            const formattedHits = `${totalHits === 10000 ? '>' : ''}${totalHits.toLocaleString()}`;
+            statusDiv.innerHTML =
+                `<div class="alert alert-info">
+                            Took ${data.took} ms, total hits: ` + formattedHits + 
+                         `</div>`;
+        }
+        else {
+            const totalHits = data.results.hits?.total?.value;
+            const formattedHits = `${totalHits === 10000 ? '>' : ''}${totalHits.toLocaleString()}`;
+            statusDiv.innerHTML =
+                `<div class="alert alert-info">
+                            Took ${data.results.took} ms, total hits: ` + formattedHits + 
+                         `</div>`;
+        }
+
     } catch (err) {
         /*
         statusDiv.innerHTML =
@@ -1150,7 +1309,7 @@ async function promptrun(q) {
         console.log(h3info);
         console.log(geojson);
 
-        renderResults(data);
+        promptResults(data);
 
         if (h3info.bbox == null) return;
 
@@ -1190,7 +1349,12 @@ async function promptrun(q) {
         }
         */
 
-        lastquery = data.generatedQuery;
+        lastquery = {
+            Query: JSON.parse(data.generatedQuery).query
+        };
+        console.log("setting last query from promptrun to: ");
+
+        console.log(lastquery);
 
         console.log(h3info);
         statusDiv.innerHTML =
@@ -1209,12 +1373,12 @@ async function promptrun(q) {
 }
 
 $(document).ready(function () {
-/*
-    $("#btnSearch").click(function () {
-        queryrun($("#Query").val(), null, null, null, null, 2);
-
-    });
-*/
+    /*
+        $("#btnSearch").click(function () {
+            queryrun($("#Query").val(), null, null, null, null, 2);
+    
+        });
+    */
     $("#btnSearch").click(function () {
         promptrun($("#Query").val());
 

@@ -38,7 +38,7 @@ public sealed class PromptSearchController : ControllerBase
         }
 
         // Repair loop controls
-        int maxAttempts = 4;
+        int maxAttempts = 12;
         int attempt = 0;
 
         string? priorToolArgsJson = null;

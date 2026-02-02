@@ -1135,10 +1135,9 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         lon2 = bbox.bottom_right.lon;
     }
 
+    body = q;
     if (lastprecision != 2) {
-        body = q;
         body.Query.bounding_box = body.Query.bounding_box || {};
-
         body.Query.bounding_box.top_left = {
             lat: lat1,
             lon: lon1
@@ -1147,11 +1146,12 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
             lat: lat2,
             lon: lon2
         };
-        
+
         body.Query.geohex_agg.precision = lastprecision;
     }
     else {
         body = lastquery;
+        body.Query.bounding_box = null; // all precision 2 or lower queries shouldn't have bounding boxes.
         body.Query.geohex_agg.precision = lastprecision;
     }
 
@@ -1240,16 +1240,16 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
             const formattedHits = `${totalHits === 10000 ? '>' : ''}${totalHits.toLocaleString()}`;
             statusDiv.innerHTML =
                 `<div class="alert alert-info">
-                            Took ${data.took} ms, total hits: ` + formattedHits + 
-                         `</div>`;
+                            Took ${data.took} ms, total hits: ` + formattedHits +
+                `</div>`;
         }
         else {
             const totalHits = data.results.hits?.total?.value;
             const formattedHits = `${totalHits === 10000 ? '>' : ''}${totalHits.toLocaleString()}`;
             statusDiv.innerHTML =
                 `<div class="alert alert-info">
-                            Took ${data.results.took} ms, total hits: ` + formattedHits + 
-                         `</div>`;
+                            Took ${data.results.took} ms, total hits: ` + formattedHits +
+                `</div>`;
         }
 
     } catch (err) {

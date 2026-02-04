@@ -24,140 +24,65 @@ var lastprecision = 0;
 var lastbbox;
 var lastquery;
 
-/**
- * Build a Bootstrap 5.1 "row" div containing compact key/value badges
- * for the *root* properties shown in your markup, given a record JSON.
- *
- * Usage:
- *   const el = buildRecordRow(recordJson);
- *   container.appendChild(el);
- *
- * For a list:
- *   renderRecordRows(container, recordsArray);
- */
 
-/** @param {any} v */
-function fmt(v) {
-    if (v === null || v === undefined) return "";
-    if (typeof v === "boolean") return v ? "true" : "false";
-    if (typeof v === "number") return String(v);
-    if (typeof v === "string") return v;
-    // keep it compact for objects/arrays (we're only showing root props)
-    try { return JSON.stringify(v); } catch { return String(v); }
-}
+var size = 100;
 
-/** @param {string} text */
-function span(text, className) {
-    const s = document.createElement("span");
-    if (className) s.className = className;
-    s.textContent = text;
-    return s;
-}
+var pulsingDot = {
+    width: size,
+    height: size,
+    data: new Uint8Array(size * size * 4),
 
-/** @param {string} key */
-function badge(key) {
-    const b = document.createElement("span");
-    b.className = "badge bg-secondary";
-    b.textContent = key;
-    return b;
-}
+    onAdd: function() {
+        var canvas = document.createElement('canvas');
+        canvas.width = this.width;
+        canvas.height = this.height;
+        this.context = canvas.getContext('2d');
+    },
 
-/**
- * @param {Record<string, any>} rec
- * @param {Array<string|{key:string, value?:any}>} fields
- */
-function addPairs(container, rec, fields) {
-    for (let i = 0; i < fields.length; i++) {
-        const f = fields[i];
-        const key = typeof f === "string" ? f : f.key;
-        const value = typeof f === "string" ? rec?.[key] : (f.value ?? rec?.[key]);
+    render: function() {
+        var duration = 1000;
+        var t = (performance.now() % duration) / duration;
 
-        container.appendChild(badge(key));
-        container.appendChild(span(fmt(value), "text-break"));
+        var radius = size / 2 * 0.3;
+        var outerRadius = size / 2 * 0.7 * t + radius;
+        var context = this.context;
+
+        // draw outer circle
+        context.clearRect(0, 0, this.width, this.height);
+        context.beginPath();
+        context.arc(this.width / 2, this.height / 2, outerRadius, 0, Math.PI * 2);
+        context.fillStyle = 'rgba(150, 150, 255,' + (1 - t) + ')';
+        context.fill();
+
+        // draw inner circle
+        context.beginPath();
+        context.arc(this.width / 2, this.height / 2, radius, 0, Math.PI * 2);
+        context.fillStyle = 'rgba(100, 100, 255, 1)';
+        context.strokeStyle = 'white';
+        context.lineWidth = 2 + 4 * (1 - t);
+        context.fill();
+        context.stroke();
+
+        // update this image's data with data from the canvas
+        this.data = context.getImageData(0, 0, this.width, this.height).data;
+
+        // keep the map repainting
+        map.triggerRepaint();
+
+        // return `true` to let the map know that the image was updated
+        return true;
     }
-}
-
-/**
- * Creates one "row" element for one record.
- * @param {Record<string, any>} rec
- * @returns {HTMLDivElement}
- */
-function buildRecordRow(rec) {
-    const row = document.createElement("div");
-    row.className = "row g-2 align-items-start";
-
-    const col1 = document.createElement("div");
-    col1.className = "col-12 col-md";
-    const col1Wrap = document.createElement("div");
-    col1Wrap.className = "d-flex flex-wrap gap-1";
-    addPairs(col1Wrap, rec, ["recordset", "uuid", "occurrenceid", "etag", "datasetid"]);
-    col1.appendChild(col1Wrap);
-
-    const col2 = document.createElement("div");
-    col2.className = "col-12 col-md";
-    const col2Wrap = document.createElement("div");
-    col2Wrap.className = "d-flex flex-wrap gap-1";
-    addPairs(col2Wrap, rec, ["scientificname", "canonicalname", "taxonomicstatus", "taxonrank", "taxonid"]);
-    col2.appendChild(col2Wrap);
-
-    const col3 = document.createElement("div");
-    col3.className = "col-12 col-md";
-    const col3Wrap = document.createElement("div");
-    col3Wrap.className = "d-flex flex-wrap gap-1";
-    addPairs(col3Wrap, rec, ["country", "countrycode", "continent", "stateprovince", "locality", "waterbody"]);
-    col3.appendChild(col3Wrap);
-
-    const col4 = document.createElement("div");
-    col4.className = "col-12";
-    const col4Wrap = document.createElement("div");
-    col4Wrap.className = "d-flex flex-wrap gap-1";
-    addPairs(col4Wrap, rec, [
-        "institutioncode",
-        "collectioncode",
-        "catalognumber",
-        "recordnumber",
-        "collector",
-        "basisofrecord",
-        "datemodified",
-        "dqs",
-        "hasImage",
-        "hasMedia"
-    ]);
-    col4.appendChild(col4Wrap);
-
-    const col5 = document.createElement("div");
-    col5.className = "col-12";
-    const col5Wrap = document.createElement("div");
-    col5Wrap.className = "d-flex flex-wrap gap-1";
-    addPairs(col5Wrap, rec, ["verbatimlocality"]);
-    col5.appendChild(col5Wrap);
-
-    row.appendChild(col1);
-    row.appendChild(col2);
-    row.appendChild(col3);
-    row.appendChild(col4);
-    row.appendChild(col5);
-
-    return row;
-}
-
-/**
- * Render many records into a container (clears container first).
- * @param {HTMLElement} container
- * @param {Array<Record<string, any>>} records
- */
-function renderRecordRows(container, records) {
-    container.textContent = "";
-    const frag = document.createDocumentFragment();
-    for (let i = 0; i < records.length; i++) frag.appendChild(buildRecordRow(records[i]));
-    container.appendChild(frag);
-}
+};
 
 map.on('load', function () {
 
     map.addSource('h3-cells', {
         type: 'geojson',
         data: geojson,
+    });
+
+    map.addImage('pulsing-dot', pulsingDot, {
+        pixelRatio: 2
     });
 
     map.addLayer({
@@ -183,6 +108,27 @@ map.on('load', function () {
             },
             'fill-outline-color': 'rgba(0,0,0,0)',
             'fill-opacity': 0.5
+        }
+    });
+
+    map.addLayer({
+        "id": "points",
+        "type": "symbol",
+        "source": {
+            "type": "geojson",
+            "data": {
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [0, 0]
+                    }
+                }]
+            }
+        },
+        "layout": {
+            "icon-image": "pulsing-dot"
         }
     });
 
@@ -757,11 +703,146 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
     };
 }
 
+
+var features = {};
+
+function present(d) {
+    var markup = "";
+    if (d == undefined) return;
+    for (var f in d.hits) {
+        var rec = d.hits[f];
+        features[rec._id] = {
+            geometry: rec._source.geopoint,
+            basisofrecord: rec._source.basisofrecord,
+            "class": rec._source["class"],
+            datecollected: new Date(rec._source.datecollected),
+            family: rec._source.family,
+            genus: rec._source.genus,
+            kingdom: rec._source.kingdom,
+            order: rec._source.order,
+            phylum: rec._source.phylum,
+            scientificname: (rec._source.scientificname != null ? rec._source.scientificname.split(/[(,]+/)[0].trim() : ''),
+            specificepithet: rec._source.specificepithet
+        };
+        var id = rec._id;
+        markup += "<div class='row rec border-bottom' style='cursor: pointer' id='" + id + "'>";
+        markup += "<div class='col-3'><span>" + features[id].scientificname + "</span></div><div class='col-7'><span>" + features[id].family + " > " + features[id].order + " > " + features[id]["class"] + " > " + features[id].phylum + " > " + features[id].kingdom + "</span></div>";
+        markup += "<div class='col-2'><span>";
+        if (rec._source.geopoint !== undefined) {
+            markup += "<i class='fa fa-map-marker text-secondary' aria-hidden='true'></i>&nbsp;";
+        }
+        if (rec._source.hasImage == true) {
+            markup += "<i class='fas fa-images text-secondary' aria-hidden='true'></i>&nbsp;";
+        }
+        /*
+        if (rec._source.hasMedia == true) {
+            blah += "<i class='fas fa-photo-video text-secondary' aria-hidden='true'></i>&nbsp;";
+        }
+        */
+        markup += "</span></div>";
+        markup += "<div class='col-6'><span>" + features[id].basisofrecord + " (" + moment(features[id].datecollected).format('YYYY MMM') + ")</span></div><div class='col-6'>";
+        markup += "</div></div>";
+    }
+    console.log("setting height: ");
+    //console.log($("#listparent")[0].offsetHeight);
+    //console.log($("#list")[0].offsetTop);
+    document.querySelector("#resultsDiv").style.maxHeight = $("#listparent")[0].offsetHeight - $("#resultsDiv")[0].offsetTop + "px";
+    $("#resultsDiv").html(markup).promise().done(function () {
+        $("div.rec").mouseenter(function (e) {
+            $(this).addClass("highlight-selector");
+            if (features[$(this)[0].id].geometry !== undefined) {
+                var fc = {
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "type": "Feature",
+                        "geometry": {
+                            "type": "Point",
+                            "coordinates": [features[$(this)[0].id].geometry.lon, features[$(this)[0].id].geometry.lat]
+                        }
+                    }]
+                };
+                map.getSource('points').setData(fc);
+                map.setLayoutProperty('points', 'visibility', 'visible');
+            } else {
+                map.setLayoutProperty('points', 'visibility', 'none');
+            }
+        });
+        $("div.rec").mouseleave(function (e) {
+            //$(".highlight-selector").removeClass("highlight-selector");
+            $(this).removeClass("highlight-selector");
+            map.setLayoutProperty('points', 'visibility', 'none');
+        });
+
+    });
+}
+
+/**
+ * Generates a Bootstrap 5.1 row div for the root properties of a JSON object.
+ * @param {Object} jsonObj - The data object to parse.
+ * @returns {string} - An HTML string of the Bootstrap row.
+ */
+function generateBootstrapRow(jsonObj) {
+    let html = '<div class="row g-3 p-3 border rounded bg-light">';
+
+    for (const key in jsonObj) {
+        if (jsonObj.hasOwnProperty(key)) {
+            let value = jsonObj[key];
+            let displayValue = '';
+
+            // Handle different data types for the UI
+            if (typeof value === 'object' && value !== null) {
+                // For nested objects/arrays, show a count or placeholder
+                displayValue = Array.isArray(value)
+                    ? `<span class="badge bg-secondary">${value.length} items</span>`
+                    : `<span class="text-muted small italic">{Object}</span>`;
+            } else {
+                displayValue = `<strong>${value}</strong>`;
+            }
+
+            // Create a column for each property
+            // col-md-4 ensures 3 columns per row on medium screens
+            html += `
+                <div class="col-sm-6 col-md-4 col-lg-3">
+                    <div class="p-2 border-bottom">
+                        <small class="text-uppercase text-muted d-block" style="font-size: 0.7rem;">${key}</small>
+                        <div class="text-truncate" title="${value}">${displayValue}</div>
+                    </div>
+                </div>`;
+        }
+    }
+
+    html += '</div>';
+    return html;
+}
+
+/**
+ * Iterates through an array of objects and calls a callback function.
+ * @param {Array} array - The array of objects.
+ * @param {Function} callback - The function to run for each object.
+ */
+function processObjects(array, callback) {
+    if (!Array.isArray(array)) {
+        console.error("Input is not an array");
+        return;
+    }
+
+    array.forEach((item, index) => {
+        document.getElementById("resultsDiv").insertAdjacentHTML('beforeend', generateBootstrapRow(item._source.indexData));
+    });
+}
+
+// Usage with your data:
+// const myRowHtml = generateBootstrapRow(yourJsonObject);
+// document.getElementById('container').innerHTML = myRowHtml;
+
 function apiResults(data) {
     //total.value
     //const hits = data.results.hits.total.value;
-    const hits = data.hits.total.value;
+    document.getElementById("resultsDiv").innerHTML = "";
 
+    processObjects(data);
+
+    /*
     if (hits === 0) {
         resultsDiv.innerHTML =
             `<div class="alert alert-warning">No results found.</div>`;
@@ -773,64 +854,18 @@ function apiResults(data) {
         return;
 
     }
+        */
+
+
 }
 
 function promptResults(data) {
     //total.value
     const hits = data.results.hits.total.value;
 
-    if (hits === 0) {
-        resultsDiv.innerHTML =
-            `<div class="alert alert-warning">No results found.</div>`;
-        return;
-    }
-    else {
-        resultsDiv.innerHTML =
-            `<div class="alert alert-warning">` + hits + `</div>`;
-        return;
+    //apiResults(data.results.hits.hits);
+    present(data.results.hits);
 
-    }
-
-    let html = `
-                    <table class="table table-striped table-bordered table-sm">
-                        <thead>
-                            <tr>
-                                <th>Score</th>
-                                <th>Title</th>
-                                <th>Content (snippet)</th>
-                                <th>Index</th>
-                                <th>Id</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                `;
-
-    for (const hit of hits) {
-        const score = hit._score != null ? hit._score.toFixed(3) : '';
-        const doc = hit._source || {};
-        const title = doc.title || '';
-        const content = (doc.content || '').toString();
-        const snippet = content.length > 200 ? content.substring(0, 200) + '…' : content;
-        const indexName = hit._index || '';
-        const id = hit._id || '';
-
-        html += `
-                        <tr>
-                            <td>${score}</td>
-                            <td>${escapeHtml(title)}</td>
-                            <td>${escapeHtml(snippet)}</td>
-                            <td>${escapeHtml(indexName)}</td>
-                            <td>${escapeHtml(id)}</td>
-                        </tr>
-                    `;
-    }
-
-    html += `
-                        </tbody>
-                    </table>
-                `;
-
-    resultsDiv.innerHTML = html;
 }
 
 // Basic HTML escaping to avoid XSS from document fields
@@ -1167,11 +1202,14 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
 
         if (!response.ok) {
             const errorText = await response.text();
+            console.log(errorText);
+            /*
             statusDiv.innerHTML =
                 `<div class="alert alert-danger">
                                 OpenSearch error (HTTP ${response.status}):<br/>
                                 <pre>${escapeHtml(errorText)}</pre>
                              </div>`;
+                             */
             return;
         }
 
@@ -1190,7 +1228,8 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         console.log(h3info);
         console.log(geojson);
 
-        apiResults(data);
+        //apiResults(data.hits.hits);
+        present(data.hits);
 
         if (h3info.bbox == null) return;
 
@@ -1235,22 +1274,18 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
         console.log(h3info);
         //data.results.hits.total.value
 
-        if (data.results == null) {
-            const totalHits = data.hits?.total?.value;
-            const formattedHits = `${totalHits === 10000 ? '>' : ''}${totalHits.toLocaleString()}`;
-            statusDiv.innerHTML =
-                `<div class="alert alert-info">
+        const totalHits = data.hits?.total?.value;
+        const formattedHits = `${totalHits === 10000 ? '>' : ''}${totalHits.toLocaleString()}`;
+        if (data.took == null) {
+            console.trace("took is null");
+
+        }
+        /*
+        statusDiv.innerHTML =
+            `<div class="alert alert-info">
                             Took ${data.took} ms, total hits: ` + formattedHits +
-                `</div>`;
-        }
-        else {
-            const totalHits = data.results.hits?.total?.value;
-            const formattedHits = `${totalHits === 10000 ? '>' : ''}${totalHits.toLocaleString()}`;
-            statusDiv.innerHTML =
-                `<div class="alert alert-info">
-                            Took ${data.results.took} ms, total hits: ` + formattedHits +
-                `</div>`;
-        }
+            `</div>`;
+            */
 
     } catch (err) {
         /*
@@ -1282,11 +1317,13 @@ async function promptrun(q) {
 
         if (!response.ok) {
             const errorText = await response.text();
+            /*
             statusDiv.innerHTML =
                 `<div class="alert alert-danger">
                                 OpenSearch error (HTTP ${response.status}):<br/>
                                 <pre>${escapeHtml(errorText)}</pre>
                              </div>`;
+                             */
             return;
         }
 
@@ -1357,10 +1394,20 @@ async function promptrun(q) {
         console.log(lastquery);
 
         console.log(h3info);
+
+        if (data.results.took == null) {
+            console.trace('took is null');
+        }
+
+        const totalHits = data.results.hits?.total?.value;
+        const formattedHits = `${totalHits === 10000 ? '>' : ''}${totalHits.toLocaleString()}`;
+        /*
         statusDiv.innerHTML =
             `<div class="alert alert-info">
-                            Took ${data.took} ms, total hits: ${data.hits?.total?.value ?? 0}
-                         </div>`;
+                            Took ${data.results.took} ms, total hits: ` + formattedHits +
+            `</div>`;
+            */
+
     } catch (err) {
         /*
         statusDiv.innerHTML =
@@ -1372,6 +1419,19 @@ async function promptrun(q) {
     }
 }
 
+
+const inputField = document.getElementById('Query');
+
+inputField.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') {
+        // Prevent the default action (like submitting a form) if necessary
+        event.preventDefault();
+
+        // Call your function here
+        promptrun($("#Query").val());
+    }
+});
+
 $(document).ready(function () {
     /*
         $("#btnSearch").click(function () {
@@ -1379,8 +1439,14 @@ $(document).ready(function () {
     
         });
     */
-    $("#btnSearch").click(function () {
+    /*
+     $("#btnSearch").click(function () {
+         promptrun($("#Query").val());
+ 
+     });
+     */
+    $("#magniClick").click(function () {
         promptrun($("#Query").val());
-
     });
+
 });

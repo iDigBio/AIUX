@@ -746,7 +746,9 @@ function present(d) {
     console.log("setting height: ");
     //console.log($("#listparent")[0].offsetHeight);
     //console.log($("#list")[0].offsetTop);
-    document.querySelector("#resultsDiv").style.maxHeight = $("#listparent")[0].offsetHeight - $("#resultsDiv")[0].offsetTop + "px";
+    //document.querySelector("#resultsDiv").style.maxHeight = $("#listparent")[0].offsetHeight - $("#resultsDiv")[0].offsetTop + "px";
+    console.log("setting max height of resultsDiv to: " + $("#listparent").height() - $('#listparent').find('.input-group.mb-3').first().outerHeight(true) + "px");
+    document.querySelector("#resultsDiv").style.maxHeight = ($("#listparent").height() - $('#listparent').find('.input-group.mb-3').first().outerHeight(true) - 60) + "px";
     $("#resultsDiv").html(markup).promise().done(function () {
         $("div.rec").mouseenter(function (e) {
             $(this).addClass("highlight-selector");

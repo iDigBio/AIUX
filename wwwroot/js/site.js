@@ -32,14 +32,14 @@ var pulsingDot = {
     height: size,
     data: new Uint8Array(size * size * 4),
 
-    onAdd: function() {
+    onAdd: function () {
         var canvas = document.createElement('canvas');
         canvas.width = this.width;
         canvas.height = this.height;
         this.context = canvas.getContext('2d');
     },
 
-    render: function() {
+    render: function () {
         var duration = 1000;
         var t = (performance.now() % duration) / duration;
 
@@ -137,6 +137,17 @@ map.on('load', function () {
 // A very small degree increment to fix degenerate bounding boxes
 const DEGENERATE_FIX_INCREMENT = 0.0001;
 const FULL_WRAP_THRESHOLD = 359.99; // Treat any spread > this as a full 360 wrap
+
+async function getFinalUrl(url) {
+    try {
+        const response = await fetch(url);
+        // .url will contain the final destination after redirects
+        console.log("Final destination:", response.url);
+        return response.url;
+    } catch (error) {
+        console.error("Access denied or Network error:", error);
+    }
+}
 
 /**
  * Normalizes a longitude value to the standard [-180, 180] degree range.
@@ -316,7 +327,7 @@ map.on('moveend', function () {
     const bbox = visibleGlobeToOpenSearchBBox(map);
     if ((h3res > 2 && JSON.stringify(lastbbox) != JSON.stringify(bbox)) || h3res != lastprecision) {
         lastbbox = bbox;
-        queryrun(lastquery, bbox.top_left.lat, bbox.top_left.lon, bbox.bottom_right.lat, bbox.bottom_right.lon, h3res);
+        queryrun(lastquery, bbox, h3res);
 
     }
     //}
@@ -1151,7 +1162,7 @@ map.on('click', 'h3-cells-fill-layer', function (e) {
     */
 });
 
-async function queryrun(q, lat1, lon1, lat2, lon2, p) {
+async function queryrun(q, _bbox, p) {
     map.resize(); //corrects issue with mouse cursor misalignment
     sqkm = bboxSurfaceAreaKm2(visibleGlobeToOpenSearchBBox(map));
     h3res = getH3ResolutionForArea(sqkm / 10000);
@@ -1164,31 +1175,24 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
     }
 
     var body;
-    if (h3res > 2 && (lat1 == null || lat2 == null || lon1 == null || lon2 == null)) {
-        const bbox = visibleGlobeToOpenSearchBBox(map);
-        lat1 = bbox.top_left.lat;
-        lat2 = bbox.bottom_right.lat;
-        lon1 = bbox.top_left.lon;
-        lon2 = bbox.bottom_right.lon;
-    }
+
+    const bbox = visibleGlobeToOpenSearchBBox(map);
+
+    const ibbox = query_bbox != null ? intersectBoundingBoxes(query_bbox, bbox) : null;
+    
+    if (query_bbox != null && ibbox == null) return; //user has selected an area that has no data
 
     body = q;
     if (lastprecision != 2) {
         body.Query.bounding_box = body.Query.bounding_box || {};
-        body.Query.bounding_box.top_left = {
-            lat: lat1,
-            lon: lon1
-        };
-        body.Query.bounding_box.bottom_right = {
-            lat: lat2,
-            lon: lon2
-        };
+        body.Query.bounding_box = ibbox;
 
         body.Query.geohex_agg.precision = lastprecision;
     }
     else {
         body = lastquery;
-        body.Query.bounding_box = null; // all precision 2 or lower queries shouldn't have bounding boxes.
+        body.Query.bounding_box = body.Query.bounding_box || {};
+        body.Query.bounding_box = query_bbox;
         body.Query.geohex_agg.precision = lastprecision;
     }
 
@@ -1300,12 +1304,62 @@ async function queryrun(q, lat1, lon1, lat2, lon2, p) {
     }
 }
 
+function intersectBoundingBoxes(boxA, boxB) {
+    // 1. Latitude Intersection (Standard)
+    const top = Math.min(boxA.top_left.lat, boxB.top_left.lat);
+    const bottom = Math.max(boxA.bottom_right.lat, boxB.bottom_right.lat);
+
+    if (top <= bottom) return null; // No vertical overlap
+
+    // 2. Longitude Logic
+    // Helper to normalize "wrap-around" boxes into arrays of [start, end]
+    const getLonRanges = (box) => {
+        if (box.top_left.lon <= box.bottom_right.lon) {
+            return [[box.top_left.lon, box.bottom_right.lon]];
+        } else {
+            // Box crosses the Date Line: split into two ranges
+            return [[box.top_left.lon, 180], [-180, box.bottom_right.lon]];
+        }
+    };
+
+    const rangesA = getLonRanges(boxA);
+    const rangesB = getLonRanges(boxB);
+    let intersectedLons = [];
+
+    // Check every sub-range of A against every sub-range of B
+    for (const [startA, endA] of rangesA) {
+        for (const [startB, endB] of rangesB) {
+            const startMax = Math.max(startA, startB);
+            const endMin = Math.min(endA, endB);
+
+            if (startMax <= endMin) {
+                intersectedLons.push([startMax, endMin]);
+            }
+        }
+    }
+
+    if (intersectedLons.length === 0) return null;
+
+    // If we have multiple ranges (crossing the line), OpenSearch usually
+    // represents this as a single box where left > right.
+    // For your specific data, we'll return the most relevant overlap:
+    const finalLeft = intersectedLons[0][0];
+    const finalRight = intersectedLons[intersectedLons.length - 1][1];
+
+    return {
+        top_left: { lat: top, lon: finalLeft },
+        bottom_right: { lat: bottom, lon: finalRight }
+    };
+}
+
+var query_bbox;
 
 async function promptrun(q) {
     map.resize(); //corrects issue with mouse cursor misalignment
 
     var body = {
-        Prompt: q
+        Prompt: q,
+        size: 50
     }
 
     try {
@@ -1392,6 +1446,7 @@ async function promptrun(q) {
             Query: JSON.parse(data.generatedQuery).query
         };
         console.log("setting last query from promptrun to: ");
+        query_bbox = lastquery.Query.bounding_box;
 
         console.log(lastquery);
 

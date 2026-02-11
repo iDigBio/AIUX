@@ -21,6 +21,90 @@ public sealed class PromptSearchController : ControllerBase
         WriteIndented = true
     };
 
+    private static JsonElement? TryParseJsonElement(string json)
+    {
+        try
+        {
+            using JsonDocument doc = JsonDocument.Parse(json);
+            return doc.RootElement.Clone();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    // Works even when llmRaw has banners / multiple attempts
+    private static string? TryExtractToolArgumentsJsonFromLlmRaw(string llmRaw, out string note)
+    {
+        note = "OK";
+
+        if (string.IsNullOrWhiteSpace(llmRaw))
+        {
+            note = "llmRaw was empty.";
+            return null;
+        }
+
+        int firstBrace = llmRaw.IndexOf('{');
+        if (firstBrace < 0)
+        {
+            note = "No '{' found in llmRaw; cannot parse JSON.";
+            return null;
+        }
+
+        for (int i = firstBrace; i < llmRaw.Length; i++)
+        {
+            if (llmRaw[i] != '{') continue;
+
+            string candidate = llmRaw.Substring(i);
+
+            try
+            {
+                using JsonDocument doc = JsonDocument.Parse(candidate);
+
+                if (!doc.RootElement.TryGetProperty("choices", out JsonElement choices) || choices.GetArrayLength() == 0)
+                {
+                    note = "Parsed JSON but missing choices[0].";
+                    return null;
+                }
+
+                JsonElement msg = choices[0].GetProperty("message");
+
+                if (!msg.TryGetProperty("tool_calls", out JsonElement toolCalls) || toolCalls.GetArrayLength() == 0)
+                {
+                    note = "Parsed JSON but no tool_calls.";
+                    return null;
+                }
+
+                JsonElement fn = toolCalls[0].GetProperty("function");
+
+                if (!fn.TryGetProperty("arguments", out JsonElement args))
+                {
+                    note = "Parsed JSON but missing function.arguments.";
+                    return null;
+                }
+
+                string? argsJson = args.GetString();
+                if (string.IsNullOrWhiteSpace(argsJson))
+                {
+                    note = "function.arguments was null/empty.";
+                    return null;
+                }
+
+                using JsonDocument _ = JsonDocument.Parse(argsJson);
+                return argsJson;
+            }
+            catch
+            {
+                // keep scanning
+            }
+        }
+
+        note = "Failed to parse any JSON object from llmRaw transcript.";
+        return null;
+    }
+
+
     public PromptSearchController(LlmBoolService llm, BooleanSearchService boolApi)
     {
         _llm = llm;
@@ -44,7 +128,12 @@ public sealed class PromptSearchController : ControllerBase
         string? priorToolArgsJson = null;
         string? priorBoolApiError = null;
 
-        string llmRawAll = string.Empty;
+        PromptSearchDiagnostics diag = new PromptSearchDiagnostics
+        {
+            Prompt = request.Prompt,
+            MaxAttempts = maxAttempts
+        };
+
         string boolRawLast = string.Empty;
 
         PromptBooleanEnvelope? lastEnvelope = null;
@@ -54,6 +143,16 @@ public sealed class PromptSearchController : ControllerBase
         {
             attempt++;
 
+            PromptSearchAttemptLog attemptLog = new PromptSearchAttemptLog
+            {
+                Attempt = attempt,
+                PriorToolArgsJson = priorToolArgsJson,
+                PriorBoolApiError = priorBoolApiError
+            };
+
+            diag.Attempts.Add(attemptLog);
+
+            // 1) Call LLM
             (string? toolArgsJson, string llmRaw, string? llmErr) =
                 await _llm.GenerateToolArgsJsonAsync(
                     request,
@@ -61,100 +160,136 @@ public sealed class PromptSearchController : ControllerBase
                     priorBoolApiError,
                     cancellationToken);
 
-            llmRawAll +=
-                (attempt == 1 ? string.Empty : "\n\n") +
-                "=== LLM RAW (attempt " + attempt.ToString() + ") ===\n" +
-                llmRaw;
+            attemptLog.Llm.RawResponse = llmRaw;
+            attemptLog.Llm.Error = llmErr;
 
-            JsonDocument? doc = JsonDocument.Parse(llmRaw);
-            string? argumentsJson = null;
-            if (doc != null)
+            // Prefer toolArgsJson returned by service, but also attempt extraction from llmRaw for diagnostics
+            string? extractedArgs = TryExtractToolArgumentsJsonFromLlmRaw(llmRaw, out string extractNote);
+
+            attemptLog.Llm.ToolArgsExtractNote = extractNote;
+            attemptLog.Llm.ToolArgsJson = toolArgsJson ?? extractedArgs;
+
+            // Validate tool args are JSON (record error, don’t throw)
+            if (!string.IsNullOrWhiteSpace(attemptLog.Llm.ToolArgsJson))
             {
-                // Accessing: choices[0].message.tool_calls[0].function.arguments
-                argumentsJson = doc.RootElement
-                    .GetProperty("choices")[0]
-                    .GetProperty("message")
-                    .GetProperty("tool_calls")[0]
-                    .GetProperty("function")
-                    .GetProperty("arguments")
-                    .GetString();
-
-                Console.WriteLine("Extracted Arguments: " + argumentsJson);
-                PromptBooleanEnvelope? pbe = JsonSerializer.Deserialize<PromptBooleanEnvelope>(argumentsJson);
-                Console.WriteLine("Extracted JSON: " + JsonSerializer.Serialize(pbe));
-
+                try
+                {
+                    using JsonDocument _ = JsonDocument.Parse(attemptLog.Llm.ToolArgsJson);
+                    attemptLog.Llm.ToolArgsValidJson = true;
+                }
+                catch (Exception ex)
+                {
+                    attemptLog.Llm.ToolArgsValidJson = false;
+                    attemptLog.Llm.ToolArgsJsonError = ex.Message;
+                }
+            }
+            else
+            {
+                attemptLog.Llm.ToolArgsValidJson = false;
+                attemptLog.Llm.ToolArgsJsonError = "No tool arguments JSON produced.";
             }
 
-            if (toolArgsJson == null)
+            // If no JSON tool args, stop and return (but diagnostics still contains attempt info)
+            if (string.IsNullOrWhiteSpace(attemptLog.Llm.ToolArgsJson) || !attemptLog.Llm.ToolArgsValidJson)
             {
+                string diagJson = JsonSerializer.Serialize(diag, new JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    WriteIndented = true
+                });
+
                 return Ok(new PromptSearchResponse
                 {
                     Prompt = request.Prompt,
                     GeneratedQuery = null,
                     Results = null,
-                    LlmRawResponse = llmRawAll,
-                    Error = llmErr ?? "LLM failed to produce tool arguments JSON."
+                    LlmRawResponse = diagJson,
+                    Error = llmErr ?? attemptLog.Llm.ToolArgsJsonError ?? "LLM failed to produce valid tool arguments JSON."
                 });
             }
 
-            // Stop condition: enforce size without mutating the JSON.
-            // If the model didn't set query.size to request.Size, treat it as an error and ask it to fix.
-            string? sizeMismatchError = ValidateSize(toolArgsJson, request.Size);
+            // 2) Local validation: size must match request.Size without mutating JSON
+            string? sizeMismatchError = ValidateSize(attemptLog.Llm.ToolArgsJson!, request.Size);
+            attemptLog.LocalValidation.SizeValidation = sizeMismatchError ?? "OK";
+
             if (sizeMismatchError != null)
             {
-                priorToolArgsJson = toolArgsJson;
+                priorToolArgsJson = attemptLog.Llm.ToolArgsJson;
                 priorBoolApiError = sizeMismatchError;
                 continue;
             }
 
-            // Try deserialize for returning "generatedQuery" (optional; does not affect POST)
-            lastEnvelope = TryDeserializeEnvelope(toolArgsJson);
+            // 3) Optional: try deserialize envelope for returning generatedQuery (does not affect POST)
+            try
+            {
+                lastEnvelope = TryDeserializeEnvelope(attemptLog.Llm.ToolArgsJson!);
+                attemptLog.LocalValidation.EnvelopeDeserialize = lastEnvelope == null ? "Failed (non-fatal)" : "OK";
+            }
+            catch (Exception ex)
+            {
+                attemptLog.LocalValidation.EnvelopeDeserialize = "Exception: " + ex.Message;
+            }
 
-            // Call Boolean API using EXACT raw JSON generated by the model
+            // 4) Call Boolean API with exact JSON
+            attemptLog.BooleanApi.Called = true;
+
             (JsonElement? results, string boolRaw, string? boolErr) =
-                await _boolApi.ExecuteRawJsonAsync(toolArgsJson, cancellationToken);
+                await _boolApi.ExecuteRawJsonAsync(attemptLog.Llm.ToolArgsJson!, cancellationToken);
 
-            boolRawLast =
-                "=== BOOLEAN API RAW (attempt " + attempt.ToString() + ") ===\n" +
-                boolRaw;
+            attemptLog.BooleanApi.RawResponse = boolRaw;
+            attemptLog.BooleanApi.Error = boolErr;
+            attemptLog.BooleanApi.Accepted = (boolErr == null);
 
             if (boolErr == null)
             {
                 lastResults = results;
-                PromptBooleanEnvelope? pbe = JsonSerializer.Deserialize<PromptBooleanEnvelope>(boolRaw);
+
+                string diagJson = JsonSerializer.Serialize(diag, new JsonSerializerOptions
+                {
+                    PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                    WriteIndented = true
+                });
+
+                // Return generated query as JSON if your model supports it; otherwise return the string
+                JsonElement? generatedQueryElement = TryParseJsonElement(attemptLog.Llm.ToolArgsJson!);
 
                 return Ok(new PromptSearchResponse
                 {
                     Prompt = request.Prompt,
-                    //GeneratedQuery = lastEnvelope,      // if null, your client can still inspect LlmRawResponse
-                    GeneratedQuery = argumentsJson != null ? Regex.Unescape(argumentsJson) : null,      // if null, your client can still inspect LlmRawResponse
+                    GeneratedQuery = JsonSerializer.Serialize(generatedQueryElement), // or attemptLog.Llm.ToolArgsJson if your type is string
                     Results = lastResults,
-                    LlmRawResponse = llmRawAll + "\n\n" + boolRawLast,
+                    LlmRawResponse = diagJson,
                     Error = null
                 });
             }
 
-            // Feed error back to the model for repair
-            priorToolArgsJson = toolArgsJson;
-            priorBoolApiError = boolErr;
+            // 5) Feed back error for repair; use the raw body (the model needs details)
+            priorToolArgsJson = attemptLog.Llm.ToolArgsJson!;
+            priorBoolApiError = boolRaw;
 
-            // Stop condition: if the Boolean API says it's an unrecoverable parse error (you can tune this)
             if (IsLikelyUnrecoverable(boolErr))
             {
                 break;
             }
         }
 
-
-        // Failed all attempts
-        return Ok(new PromptSearchResponse
+        // If we exit loop without success, return diagnostics anyway
         {
-            Prompt = request.Prompt,
-            GeneratedQuery = JsonSerializer.Serialize(lastEnvelope),
-            Results = lastResults,
-            LlmRawResponse = llmRawAll + (string.IsNullOrWhiteSpace(boolRawLast) ? string.Empty : "\n\n" + boolRawLast),
-            Error = priorBoolApiError ?? "Failed to produce a valid Boolean API request after repair attempts."
-        });
+            string diagJson = JsonSerializer.Serialize(diag, new JsonSerializerOptions
+            {
+                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+                WriteIndented = true
+            });
+
+            return Ok(new PromptSearchResponse
+            {
+                Prompt = request.Prompt,
+                GeneratedQuery = JsonSerializer.Serialize(lastEnvelope),
+                Results = lastResults,
+                LlmRawResponse = diagJson,
+                Error = "Max attempts reached without an accepted Boolean API request."
+            });
+        }
     }
 
     private static bool IsLikelyUnrecoverable(string err)

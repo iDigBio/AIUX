@@ -18,7 +18,7 @@ public sealed class GeoHexGridRequest
 
 public sealed class BooleanSearchRequest
 {
-    public int Size { get; set; } = 25;
+    public int Size { get; set; } = 250;
     public AstNode Query { get; set; } = new AndNode();
 
     public GeoHexGridRequest? Geohex { get; set; }    // NEW

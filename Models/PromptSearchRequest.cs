@@ -4,7 +4,7 @@ public sealed class PromptSearchRequest
 {
     public string Prompt { get; set; } = string.Empty;
 
-    public int Size { get; set; } = 25;
+    public int Size { get; set; } = 250;
 
     /// <summary>
     /// Optional: allow user to bias toward higher-quality structured output.

@@ -7,8 +7,8 @@ public sealed class PromptBooleanEnvelope
 {
     // NOTE: PascalCase property name will serialize to "query" under camelCase,
     // but you explicitly want "Query" (capital Q). Use JsonPropertyName.
-    [JsonPropertyName("Query")]
-    public BooleanApiQueryBody Query { get; set; } = new BooleanApiQueryBody();
+    [JsonPropertyName("query")]
+    public BooleanApiQueryBody query { get; set; } = new BooleanApiQueryBody();
 }
 
 public sealed class BooleanApiQueryBody
@@ -20,7 +20,7 @@ public sealed class BooleanApiQueryBody
     public BoundingBoxRequest? BoundingBox { get; set; }
 
     [JsonPropertyName("size")]
-    public int Size { get; set; } = 25;
+    public int Size { get; set; } = 250;
 
     // This is your boolean AST
     [JsonPropertyName("query")]

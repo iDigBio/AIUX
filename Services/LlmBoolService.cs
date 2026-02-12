@@ -173,19 +173,24 @@ public sealed class LlmBoolService
             "- knn node uses: {\"type\":\"knn\",\"k\":N,\"numCandidates\":N,\"vector\":[...]} ONLY if user explicitly requests semantic similarity AND provides a vector.\n\n" +
 
             "FIELD RULES:\n" +
-            "- Use only valid field names (examples: kingdom, phylum, class, order, family, genus, species, countrycode, stateprovince, county, geopoint).\n" +
+            "- Use only valid field names: associatedsequences, barcodevalue, embedding_text, basisofrecord, bed, canonicalname, catalognumber, class, collectioncode, collectionid, collectionname, collector, commonname, commonnames, continent, coordinateuncertainty, country, countrycode, county, datasetid, datecollected, datemodified, dqs, earliestageorloweststage, earliesteonorlowesteonothem, earliestepochorlowestseries, earliesteraorlowesterathem, earliestperiodorlowestsystem, etag, eventdate, family, fieldnumber, flags, formation, genus, geologicalcontextid, geopoint, group, hasImage, hasMedia, highertaxon, highestbiostratigraphiczone, individualcount, infraspecificepithet, institutioncode, institutionid, institutionname, kingdom, latestageorhigheststage, latesteonorhighesteonothem, latestepochorhighestseries, latesteraorhighesterathem, latestperiodorhighestsystem, lithostratigraphicterms, locality, lowestbiostratigraphiczone, maxdepth, maxelevation, mediarecords, member, mindepth, minelevation, municipality, occurrenceid, order, phylum, recordids, recordnumber, recordset, scientificname, size, specificepithet, startdayofyear, stateprovince, taxonid, taxonomicstatus, taxonrank, typestatus, uuid, verbatimeventdate, verbatimlocality, version, waterbody .\n" +
             "- Do NOT invent fields like \"state\".\n\n" +
 
             "VALUE NORMALIZATION:\n" +
             "- countrycode values should be ISO-3166-1 alpha-3 LOWERCASE when possible (e.g., \"usa\").\n" +
+            "- country values should be the full name of the country (e.g., \"united states\").\n" +
             "- taxonomic values are the standard defined by the GBIF Backbone Taxonomy 2023-08-28.\n" +
-            "- Use lowercase for taxon strings if unsure.\n\n" +
+            "- minelevation and maxelevation fields are in meters.\n" +
+            "- Use lowercase for taxon strings.\n\n" +
+
+            "IMAGE INTENT:\n" +
+            "- If ui_context.views includes \"images\" without \"records\", include an \"and\" \"hasImage\": \"true\" to filter all records that don't have media.\n" +
 
             "MAP/GRID INTENT:\n" +
             "- The geospatial coordinate standard used to specify coordinates is WGS 84.\n" + 
-            "- If you are using the TopLeft and BottomRight format, ensure the values follow this logic:\n" +
-            "  TopLeft.Lat: Must be the greater number.\n" +
-            "  BottomRight.Lat: Must be the lesser number.\n" + 
+            "- If you are using the bounding_box top_left and bottom_right format, ensure the values follow this logic:\n" +
+            "  top_left.lat: Must be the greater number.\n" +
+            "  bottom_right.lat: Must be the lesser number.\n" + 
             "- If ui_context.views includes \"map\", include geohex_agg (field=\"geopoint\", precision=2, only=false).\n";
     }
 

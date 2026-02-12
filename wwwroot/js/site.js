@@ -1178,7 +1178,7 @@ async function queryrun(q, _bbox, p) {
 
     const bbox = visibleGlobeToOpenSearchBBox(map);
 
-    const ibbox = query_bbox != null ? intersectBoundingBoxes(query_bbox, bbox) : null;
+    const ibbox = query_bbox != null ? intersectBoundingBoxes(query_bbox, bbox) : bbox;
     
     if (query_bbox != null && ibbox == null) return; //user has selected an area that has no data
 
@@ -1359,7 +1359,7 @@ async function promptrun(q) {
 
     var body = {
         Prompt: q,
-        size: 50
+        Size: 50
     }
 
     try {

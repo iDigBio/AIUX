@@ -138,17 +138,6 @@ map.on('load', function () {
 const DEGENERATE_FIX_INCREMENT = 0.0001;
 const FULL_WRAP_THRESHOLD = 359.99; // Treat any spread > this as a full 360 wrap
 
-async function getFinalUrl(url) {
-    try {
-        const response = await fetch(url);
-        // .url will contain the final destination after redirects
-        console.log("Final destination:", response.url);
-        return response.url;
-    } catch (error) {
-        console.error("Access denied or Network error:", error);
-    }
-}
-
 /**
  * Normalizes a longitude value to the standard [-180, 180] degree range.
  * This is necessary for OpenSearch compatibility.
@@ -717,11 +706,25 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
 
 var features = {};
 
-function present(d) {
+// Helper to resolve the 302 redirect in the browser
+async function getFinalUrl(url) {
+    try {
+        // fetch follows redirects by default. 
+        // response.url will contain the final destination.
+        const response = await fetch(url);
+        return response.url;
+    } catch (error) {
+        console.error("Redirect check failed:", error);
+        return url; // Fallback to original URL
+    }
+}
+
+async function present(d, i) {
     var markup = "";
     if (d == undefined) return;
-    for (var f in d.hits) {
-        var rec = d.hits[f];
+
+    // We use a for...of loop to allow the use of 'await' inside the loop
+    for (const rec of d.hits) {
         features[rec._id] = {
             geometry: rec._source.geopoint,
             basisofrecord: rec._source.basisofrecord,
@@ -735,57 +738,69 @@ function present(d) {
             scientificname: (rec._source.scientificname != null ? rec._source.scientificname.split(/[(,]+/)[0].trim() : ''),
             specificepithet: rec._source.specificepithet
         };
-        var id = rec._id;
-        markup += "<div class='row rec border-bottom' style='cursor: pointer' id='" + id + "'>";
-        markup += "<div class='col-3'><span>" + features[id].scientificname + "</span></div><div class='col-7'><span>" + features[id].family + " > " + features[id].order + " > " + features[id]["class"] + " > " + features[id].phylum + " > " + features[id].kingdom + "</span></div>";
-        markup += "<div class='col-2'><span>";
-        if (rec._source.geopoint !== undefined) {
-            markup += "<i class='fa fa-map-marker text-secondary' aria-hidden='true'></i>&nbsp;";
-        }
-        if (rec._source.hasImage == true) {
-            markup += "<i class='fas fa-images text-secondary' aria-hidden='true'></i>&nbsp;";
-        }
-        /*
-        if (rec._source.hasMedia == true) {
-            blah += "<i class='fas fa-photo-video text-secondary' aria-hidden='true'></i>&nbsp;";
-        }
-        */
-        markup += "</span></div>";
-        markup += "<div class='col-6'><span>" + features[id].basisofrecord + " (" + moment(features[id].datecollected).format('YYYY MMM') + ")</span></div><div class='col-6'>";
-        markup += "</div></div>";
-    }
-    console.log("setting height: ");
-    //console.log($("#listparent")[0].offsetHeight);
-    //console.log($("#list")[0].offsetTop);
-    //document.querySelector("#resultsDiv").style.maxHeight = $("#listparent")[0].offsetHeight - $("#resultsDiv")[0].offsetTop + "px";
-    console.log("setting max height of resultsDiv to: " + $("#listparent").height() - $('#listparent').find('.input-group.mb-3').first().outerHeight(true) + "px");
-    document.querySelector("#resultsDiv").style.maxHeight = ($("#listparent").height() - $('#listparent').find('.input-group.mb-3').first().outerHeight(true) - 60) + "px";
-    $("#resultsDiv").html(markup).promise().done(function () {
-        $("div.rec").mouseenter(function (e) {
-            $(this).addClass("highlight-selector");
-            if (features[$(this)[0].id].geometry !== undefined) {
-                var fc = {
-                    "type": "FeatureCollection",
-                    "features": [{
-                        "type": "Feature",
-                        "geometry": {
-                            "type": "Point",
-                            "coordinates": [features[$(this)[0].id].geometry.lon, features[$(this)[0].id].geometry.lat]
-                        }
-                    }]
-                };
-                map.getSource('points').setData(fc);
-                map.setLayoutProperty('points', 'visibility', 'visible');
-            } else {
-                map.setLayoutProperty('points', 'visibility', 'none');
-            }
-        });
-        $("div.rec").mouseleave(function (e) {
-            //$(".highlight-selector").removeClass("highlight-selector");
-            $(this).removeClass("highlight-selector");
-            map.setLayoutProperty('points', 'visibility', 'none');
-        });
 
+        var id = rec._id;
+
+        if (i != true) {
+            // Records View
+            markup += "<div class='row rec border-bottom' style='cursor: pointer' id='" + id + "'>";
+            markup += "<div class='col-3'><span>" + features[id].scientificname + "</span></div><div class='col-7'><span>" + features[id].family + " > " + features[id].order + " > " + features[id]["class"] + " > " + features[id].phylum + " > " + features[id].kingdom + "</span></div>";
+            markup += "<div class='col-2'><span>";
+            if (rec._source.geopoint !== undefined) {
+                markup += "<i class='fa fa-map-marker text-secondary' aria-hidden='true'></i>&nbsp;";
+            }
+            if (rec._source.hasImage == true) {
+                markup += "<i class='fas fa-images text-secondary' aria-hidden='true'></i>&nbsp;";
+            }
+            markup += "</span></div>";
+            markup += "<div class='col-6'><span>" + features[id].basisofrecord + " (" + moment(features[id].datecollected).format('YYYY MMM') + ")</span></div><div class='col-6'></div></div>";
+        } else {
+            // Images View
+            if (rec._source.hasImage == true) {
+                // Must use for...of to wait for the redirect URL before moving to next record
+                for (const element of rec._source.mediarecords) {
+                    const apiUrl = "https://api.idigbio.org/v2/media/" + element + "?size=webview";
+                    const finalUrl = await getFinalUrl(apiUrl);
+                    markup += "<img id='" + id + "' src='" + finalUrl + "' class='img-thumbnail' style='max-height:100px; object-fit: cover;' />";
+                }
+            }
+        }
+    }
+
+    // UI Logic
+    console.log("Setting max height of resultsDiv...");
+    const listParentHeight = $("#listparent").height();
+    const inputGroupHeight = $('#listparent').find('.input-group.mb-3').first().outerHeight(true);
+    document.querySelector("#resultsDiv").style.maxHeight = (listParentHeight - inputGroupHeight - 60) + "px";
+
+    // Inject markup and bind events
+    $("#resultsDiv").html(markup);
+
+    // Event bindings for the newly created elements
+    $("div.rec").mouseenter(function (e) {
+        $(this).addClass("highlight-selector");
+        const feature = features[$(this)[0].id];
+        if (feature && feature.geometry !== undefined) {
+            var fc = {
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [feature.geometry.lon, feature.geometry.lat]
+                    }
+                }]
+            };
+            map.getSource('points').setData(fc);
+            map.setLayoutProperty('points', 'visibility', 'visible');
+        } else {
+            map.setLayoutProperty('points', 'visibility', 'none');
+        }
+    });
+
+    $("div.rec").mouseleave(function (e) {
+        $(this).removeClass("highlight-selector");
+        map.setLayoutProperty('points', 'visibility', 'none');
     });
 }
 
@@ -876,8 +891,7 @@ function promptResults(data) {
     //total.value
     const hits = data.results.hits.total.value;
 
-    //apiResults(data.results.hits.hits);
-    present(data.results.hits);
+    present(data.results.hits, lastquery.Query.ui_context.views.includes('images'));
 
 }
 
@@ -1179,7 +1193,7 @@ async function queryrun(q, _bbox, p) {
     const bbox = visibleGlobeToOpenSearchBBox(map);
 
     const ibbox = query_bbox != null ? intersectBoundingBoxes(query_bbox, bbox) : bbox;
-    
+
     if (query_bbox != null && ibbox == null) return; //user has selected an area that has no data
 
     body = q;
@@ -1235,7 +1249,7 @@ async function queryrun(q, _bbox, p) {
         console.log(geojson);
 
         //apiResults(data.hits.hits);
-        present(data.hits);
+        present(data.hits, lastquery.Query.ui_context.views.includes('images'));
 
         if (h3info.bbox == null) return;
 
@@ -1402,8 +1416,6 @@ async function promptrun(q) {
         console.log(h3info);
         console.log(geojson);
 
-        promptResults(data);
-
         if (h3info.bbox == null) return;
 
         const bounds = [[opensearchbbox.bbox.bottom_right.lon, opensearchbbox.bbox.top_left.lat], [opensearchbbox.bbox.top_left.lon, opensearchbbox.bbox.bottom_right.lat]];
@@ -1450,6 +1462,7 @@ async function promptrun(q) {
 
         console.log(lastquery);
 
+        promptResults(data);
         console.log(h3info);
 
         if (data.results.took == null) {

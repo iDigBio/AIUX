@@ -706,17 +706,64 @@ function getH3BoundingBoxDensityAndCenterFromBuckets(buckets) {
 
 var features = {};
 
-// Helper to resolve the 302 redirect in the browser
 async function getFinalUrl(url) {
     try {
-        // fetch follows redirects by default. 
-        // response.url will contain the final destination.
-        const response = await fetch(url);
+        // We use 'follow' so the browser completes the redirect chain
+        // This gives us the final URL and the final status code
+        const response = await fetch(url, {
+            method: 'GET', // Or 'HEAD' if the server supports it and you just want the status
+            redirect: 'follow'
+        });
+
+        // 1. Check for 4xx or 5xx errors
+        if (!response.ok) {
+            console.warn(`URL failed with status ${response.status}: ${url}`);
+            return null; // Return null so we can skip this image in the UI
+        }
+
+        // 2. Return the final resolved URL
         return response.url;
+
     } catch (error) {
-        console.error("Redirect check failed:", error);
-        return url; // Fallback to original URL
+        // This catches Network errors or CORS blocks
+        console.error("Network or CORS error for URL:", url);
+        return null;
     }
+}
+
+function scrollToTopLeft(elementId) {
+    const element = document.getElementById(elementId);
+
+    if (element) {
+        element.scrollTo({
+            top: 0,
+            left: 0,
+            behavior: 'smooth' // Use 'auto' for an instant jump
+        });
+    }
+}
+
+/**
+ * Generates an HTML string for an iDigBio thumbnail with custom ID and styling.
+ * @param {string} uuid - The unique identifier for the media.
+ * @param {string} elementId - The ID to be assigned to the img tag.
+ * @returns {string} The formatted HTML string.
+ */
+function getThumbnailHtml(uuid, elementId) {
+    const baseUrl = "https://api.idigbio.org/v2/media/";
+    const thumbUrl = `${baseUrl}${uuid}?size=thumbnail`;
+    const fullUrl = `${baseUrl}${uuid}?size=fullsize`;
+
+    return `
+    <img 
+      id="${elementId}"
+      class="img-thumbnail"
+      src="${thumbUrl}" 
+      alt="iDigBio Media ${uuid}" 
+      style="max-height:160px; min-height:160px; object-fit: cover; cursor: pointer;" 
+      onclick="window.open('${fullUrl}', '_blank')"
+      onerror="this.style.display='none'"
+    />`.trim();
 }
 
 async function present(d, i) {
@@ -756,12 +803,16 @@ async function present(d, i) {
             markup += "<div class='col-6'><span>" + features[id].basisofrecord + " (" + moment(features[id].datecollected).format('YYYY MMM') + ")</span></div><div class='col-6'></div></div>";
         } else {
             // Images View
+            // ... inside the 'else' block of your present function ...
             if (rec._source.hasImage == true) {
-                // Must use for...of to wait for the redirect URL before moving to next record
+                var index = 1;
                 for (const element of rec._source.mediarecords) {
-                    const apiUrl = "https://api.idigbio.org/v2/media/" + element + "?size=webview";
-                    const finalUrl = await getFinalUrl(apiUrl);
-                    markup += "<img id='" + id + "' src='" + finalUrl + "' class='img-thumbnail' style='max-height:100px; object-fit: cover;' />";
+                    //var directApiUrl = "https://api.idigbio.org/v2/media/" + element + "?size=webview";
+                    //var directApiUrl = "https://api.idigbio.org/v2/media/" + element + "?size=thumbnail";
+
+                    //markup += "<img id='" + id + "' src='" + directApiUrl + "' class='img-thumbnail' style='max-height:160px; min-height:160px; object-fit: cover;' onerror='this.style.display=\"none\"' />";
+                    // Add it to your webpage
+                    markup += getThumbnailHtml(element, id + "-" + index++);
                 }
             }
         }
@@ -793,6 +844,11 @@ async function present(d, i) {
             };
             map.getSource('points').setData(fc);
             map.setLayoutProperty('points', 'visibility', 'visible');
+            if (lastprecision == 2) {
+                map.flyTo({
+                    center: [feature.geometry.lon, feature.geometry.lat]
+                });
+            }
         } else {
             map.setLayoutProperty('points', 'visibility', 'none');
         }
@@ -802,6 +858,8 @@ async function present(d, i) {
         $(this).removeClass("highlight-selector");
         map.setLayoutProperty('points', 'visibility', 'none');
     });
+
+    scrollToTopLeft("resultsDiv");
 }
 
 /**
@@ -1373,7 +1431,7 @@ async function promptrun(q) {
 
     var body = {
         Prompt: q,
-        Size: 50
+        Size: 250
     }
 
     try {

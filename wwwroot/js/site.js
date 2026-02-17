@@ -757,7 +757,7 @@ function getThumbnailHtml(uuid, elementId) {
     return `
     <img 
       id="${elementId}"
-      class="img-thumbnail"
+      class="rec img-thumbnail"
       src="${thumbUrl}" 
       alt="iDigBio Media ${uuid}" 
       style="max-height:160px; min-height:160px; object-fit: cover; cursor: pointer;" 
@@ -812,7 +812,7 @@ async function present(d, i) {
 
                     //markup += "<img id='" + id + "' src='" + directApiUrl + "' class='img-thumbnail' style='max-height:160px; min-height:160px; object-fit: cover;' onerror='this.style.display=\"none\"' />";
                     // Add it to your webpage
-                    markup += getThumbnailHtml(element, id + "-" + index++);
+                    markup += getThumbnailHtml(element, id + "_" + index++);
                 }
             }
         }
@@ -855,6 +855,38 @@ async function present(d, i) {
     });
 
     $("div.rec").mouseleave(function (e) {
+        $(this).removeClass("highlight-selector");
+        map.setLayoutProperty('points', 'visibility', 'none');
+    });
+
+    // Event bindings for the newly created elements
+    $("img.rec").mouseenter(function (e) {
+        $(this).addClass("highlight-selector");
+        const feature = features[$(this)[0].id.split('_')[0]];
+        if (feature && feature.geometry !== undefined) {
+            var fc = {
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Point",
+                        "coordinates": [feature.geometry.lon, feature.geometry.lat]
+                    }
+                }]
+            };
+            map.getSource('points').setData(fc);
+            map.setLayoutProperty('points', 'visibility', 'visible');
+            if (lastprecision == 2) {
+                map.flyTo({
+                    center: [feature.geometry.lon, feature.geometry.lat]
+                });
+            }
+        } else {
+            map.setLayoutProperty('points', 'visibility', 'none');
+        }
+    });
+
+    $("img.rec").mouseleave(function (e) {
         $(this).removeClass("highlight-selector");
         map.setLayoutProperty('points', 'visibility', 'none');
     });

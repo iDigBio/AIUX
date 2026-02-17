@@ -8,17 +8,40 @@
 
         <div id="listparent" class="col-6 bg-light border-end overflow-auto" style="min-height: calc(100vh - 181px);">
             <div class="p-3">
+                <!--
+                <div class="input-group mb-3">
+                    <!--<input asp-for="Query" type="text" class="form-control" placeholder="Type what you're looking for"
+                        aria-label="Type what you're looking for" aria-describedby="basic-addon2"> 
+                    <label for="Query" class="form-label">What vouchered darwin core specimen records do you want to
+                        retrieve?</label>
+                    <textarea class="form-control" id="Query" rows="3"
+                        placeholder="Write your query here..."></textarea>
+                    <span id="magniClick" class="input-group-text" id="basic-addon2">
+                        <i class="fas fa-search"></i>
+                    </span>
+                </div>
+                -->
 
                 <div class="input-group mb-3">
-                    <input asp-for="Query" type="text" class="form-control" placeholder="Type what you're looking for"
-                        aria-label="Type what you're looking for" aria-describedby="basic-addon2">
-                    <span id="magniClick" class="input-group-text" id="basic-addon2"><i class="fas fa-search"></i></span>
+                    <label asp-for="Query" class="form-label">
+                        What vouchered darwin core specimen records do you want to retrieve?
+                    </label>
+
+                    <div class="input-group">
+                        <textarea asp-for="Query" class="form-control" rows="3"
+                            placeholder="Write your query here..."></textarea>
+
+                        <span id="magniClick" class="input-group-text" style="cursor: pointer;">
+                            <i class="fas fa-search"></i>
+                        </span>
+                    </div>
                 </div>
 
                 <!-- <div id="statusDiv" class="mb-3"></div> -->
 
-                <div class="p-0" id="resultsDiv" style="overflow-y: auto; overflow-x: hidden; max-height: 200px; position: relative; scrollbar-width: none; -ms-overflow-style: none;">
-          </div>
+                <div class="p-0" id="resultsDiv"
+                    style="overflow-y: auto; overflow-x: hidden; max-height: 200px; position: relative; scrollbar-width: none; -ms-overflow-style: none;">
+                </div>
 
 
             </div>

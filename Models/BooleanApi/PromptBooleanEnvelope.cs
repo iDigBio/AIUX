@@ -20,7 +20,7 @@ public sealed class BooleanApiQueryBody
     public BoundingBoxRequest? BoundingBox { get; set; }
 
     [JsonPropertyName("size")]
-    public int Size { get; set; } = 250;
+    public int Size { get; set; } = 100;
 
     // This is your boolean AST
     [JsonPropertyName("query")]

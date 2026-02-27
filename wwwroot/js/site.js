@@ -1521,7 +1521,7 @@ async function promptrun(q) {
 
     var body = {
         Prompt: q,
-        Size: 250
+        Size: 100
     }
 
     try {

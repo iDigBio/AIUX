@@ -165,11 +165,14 @@ public sealed class LlmBoolService
             "  * clickSelects=true only when there are 2 or more views; otherwise false.\n\n" +
 
             "AST RULES:\n" +
-            "- Allowed node types ONLY: and, or, not, term, range, knn.\n" +
+            "- Allowed node types ONLY: and, or, not, term, range, knn, exists.\n" +
             "- and/or nodes use: {\"type\":\"and\",\"children\":[...]}\n" +
             "- not node uses: {\"type\":\"not\",\"child\":{...}}\n" +
             "- term node uses: {\"type\":\"term\",\"field\":\"<field>\",\"value\":\"<string>\"}\n" +
             "- range node uses: {\"type\":\"range\",\"field\":\"<field>\",\"gte\":N,\"lte\":N,\"gt\":N,\"lt\":N} (omit unused)\n" +
+            "- exists node uses: {\"type\":\"exists\",\"field\":\"<field>\"}\n" +
+            "- Use exists when the prompt says a field exists/is present/has a value, e.g. \"only records where geopoint exists\" => {\"type\":\"exists\",\"field\":\"geopoint\"}.\n" +
+            "- Do NOT approximate exists with term value \"*\".\n" +
             "- knn node uses: {\"type\":\"knn\",\"k\":N,\"numCandidates\":N,\"vector\":[...]} ONLY if user explicitly requests semantic similarity AND provides a vector.\n\n" +
 
             "FIELD RULES:\n" +
@@ -181,16 +184,17 @@ public sealed class LlmBoolService
             "- country values should be the full name of the country (e.g., \"united states\").\n" +
             "- taxonomic values are the standard defined by the GBIF Backbone Taxonomy 2023-08-28.\n" +
             "- minelevation and maxelevation fields are in meters.\n" +
+            "- hasImage and hasMedia are boolean and should only be used in a term node with the values true or false.\n" +
             "- Use lowercase for taxon strings.\n\n" +
 
             "IMAGE INTENT:\n" +
             "- If ui_context.views includes \"images\" but does not contain \"records\", include \"hasImage\": \"true\" to exclude records that don't have media.\n" +
 
             "MAP/GRID INTENT:\n" +
-            "- The geospatial coordinate standard used to specify coordinates is WGS 84.\n" + 
+            "- The geospatial coordinate standard used to specify coordinates is WGS 84.\n" +
             "- If you are using the bounding_box top_left and bottom_right format, ensure the values follow this logic:\n" +
             "  top_left.lat: Must be the greater number.\n" +
-            "  bottom_right.lat: Must be the lesser number.\n" + 
+            "  bottom_right.lat: Must be the lesser number.\n" +
             "- If ui_context.views includes \"map\", include geohex_agg (field=\"geopoint\", precision=2, only=false).\n";
     }
 

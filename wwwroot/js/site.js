@@ -744,6 +744,36 @@ function scrollToTopLeft(elementId) {
 }
 
 /**
+ * Fetches specimen metadata from the iDigBio API.
+ * @param {string} uuid - The unique identifier for the record.
+ * @returns {Promise<Object|null>} The processed JSON data or null if an error occurs.
+ */
+async function getMediaMetadata(uuid) {
+    const url = `https://api.idigbio.org/v2/view/${uuid}`;
+
+    try {
+        const response = await fetch(url);
+
+        // Check if the HTTP request was successful (status 200-299)
+        if (!response.ok) {
+            //throw new Error(`HTTP error! Status: ${response.status}`);
+            return null;
+        }
+
+        const json = await response.json();
+
+        // Log key data points for confirmation
+        //console.log("Metadata Retrieved:", json.data["ac:providerManagedID"]);
+        //console.log("Image URL:", json.data["ac:accessURI"]);
+
+        return json;
+    } catch (error) {
+        console.error("Failed to fetch specimen data:", error);
+        return null;
+    }
+}
+
+/**
  * Generates an HTML string for an iDigBio thumbnail with custom ID and styling.
  * @param {string} uuid - The unique identifier for the media.
  * @param {string} elementId - The ID to be assigned to the img tag.
@@ -811,8 +841,32 @@ async function present(d, i) {
                     //var directApiUrl = "https://api.idigbio.org/v2/media/" + element + "?size=thumbnail";
 
                     //markup += "<img id='" + id + "' src='" + directApiUrl + "' class='img-thumbnail' style='max-height:160px; min-height:160px; object-fit: cover;' onerror='this.style.display=\"none\"' />";
+
                     // Add it to your webpage
                     markup += getThumbnailHtml(element, id + "_" + index++);
+
+                    /*
+                    const myResult = await getMediaMetadata(element);
+
+                    if (myResult) {
+                        var isImage = false;
+                        if (myResult.data !== undefined) {
+                            if (myResult.data["dcterms:format"] !== undefined)
+                                isImage = ("image" === myResult.data["dcterms:format"].split('/')[0].toLowerCase());
+                            else if (myResult.data["dc:format"] !== undefined)
+                                isImage = ("image" === myResult.data["dc:format"].split('/')[0].toLowerCase());
+                            else if (myResult.data["dc:type"] !== undefined)
+                                isImage = ("image" === myResult.data["dc:type"].toLowerCase());
+                        }
+                        else {
+                            console.log("mime type property isn't defined!")
+                            console.log(myResult.data);
+                        }
+                        if (isImage) {
+                            markup += getThumbnailHtml(element, id + "_" + index++);
+                        }
+                    }
+                    */
                 }
             }
         }
@@ -846,7 +900,9 @@ async function present(d, i) {
             map.setLayoutProperty('points', 'visibility', 'visible');
             if (lastprecision == 2) {
                 map.flyTo({
-                    center: [feature.geometry.lon, feature.geometry.lat]
+                    center: [feature.geometry.lon, feature.geometry.lat],
+                    zoom: 2.5,
+                    essential: true
                 });
             }
         } else {
@@ -878,7 +934,9 @@ async function present(d, i) {
             map.setLayoutProperty('points', 'visibility', 'visible');
             if (lastprecision == 2) {
                 map.flyTo({
-                    center: [feature.geometry.lon, feature.geometry.lat]
+                    center: [feature.geometry.lon, feature.geometry.lat],
+                    zoom: 2.5,
+                    essential: true
                 });
             }
         } else {
@@ -970,7 +1028,7 @@ function apiResults(data) {
         resultsDiv.innerHTML =
             `<div class="alert alert-warning">` + hits + `</div>`;
         return;
-
+ 
     }
         */
 
@@ -1257,7 +1315,7 @@ map.on('click', 'h3-cells-fill-layer', function (e) {
         h3i: description
         //precision: precisionForView()
     };
-
+ 
     lockmap = true;
     console.log(coordinates);
     query2('polygon', data, polysuc, polyfail, {
@@ -1375,7 +1433,7 @@ async function queryrun(q, _bbox, p) {
                 center: [h3info.center.lon, h3info.center.lat],
                 zoom: 3
             });
-
+ 
         }
         */
 
@@ -1494,6 +1552,9 @@ async function promptrun(q) {
 
         const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.results.aggregations.geohex.buckets);
         const geojson = buildH3GeoJsonFromBuckets(h3info, data.results.aggregations.geohex.buckets);
+        if (geojson.features.length > 0) {
+
+        }
         const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.results.aggregations.geohex.buckets, h3info.center.lat, h3info.center.lon, 0.98);
 
         maxDensity = geojson.features
@@ -1540,7 +1601,7 @@ async function promptrun(q) {
                 center: [h3info.center.lon, h3info.center.lat],
                 zoom: 3
             });
-
+ 
         }
         */
 

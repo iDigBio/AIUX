@@ -134,6 +134,111 @@ map.on('load', function () {
 
 });
 
+/**
+ * Return a 12-point polygon outlining the current map view (clockwise).
+ * Automatically detects and corrects antimeridian wrapping if needed.
+ *
+ * Output: GeoJSON Polygon (closed by default).
+ *
+ * @param {mapboxgl.Map} map
+ * @param {object} [opts]
+ * @param {boolean} [opts.close=true] - Close the ring by repeating the first point.
+ * @param {boolean} [opts.autoAntimeridian=true] - Detect and unwrap longitudes when the viewport crosses the antimeridian.
+ * @returns {import('geojson').Polygon}
+ */
+function viewportPolygon12(map, opts = {}) {
+    const { close = true, autoAntimeridian = true } = opts;
+
+    const canvas = map.getCanvas();
+    const w = canvas.width;
+    const h = canvas.height;
+
+    const f = [0, 1 / 3, 2 / 3, 1];
+
+    const ll = (x, y) => {
+        const p = map.unproject([x, y]);
+        return [p.lng, p.lat];
+    };
+
+    // 12 points clockwise, starting at top-left
+    const ring = [];
+
+    // Left edge (top -> bottom)
+    ring.push(ll(0, 0));
+    ring.push(ll(0, f[1] * h));
+    ring.push(ll(0, f[2] * h));
+    ring.push(ll(0, h));
+
+    // Bottom edge (left -> right)
+    ring.push(ll(f[1] * w, h));
+    ring.push(ll(f[2] * w, h));
+    ring.push(ll(w, h));
+
+    // Right edge (bottom -> top)
+    ring.push(ll(w, f[2] * h));
+    ring.push(ll(w, f[1] * h));
+    ring.push(ll(w, 0));
+
+    // Top edge (right -> left)
+    ring.push(ll(f[2] * w, 0));
+    ring.push(ll(f[1] * w, 0));
+
+    // Auto-detect antimeridian wrap and unwrap if needed
+    if (autoAntimeridian && ringCrossesAntimeridian(ring, /*considerClosure=*/close)) {
+        unwrapRingLongitudesInPlace(ring);
+    }
+
+    if (close) ring.push([...ring[0]]);
+
+    return {
+        type: "Polygon",
+        coordinates: [ring],
+    };
+}
+
+/**
+ * Detect whether adjacent points jump across the antimeridian.
+ * If any adjacent longitude delta exceeds 180°, we consider it wrapped.
+ *
+ * @param {Array<[number, number]>} ring - array of [lng,lat]
+ * @param {boolean} considerClosure - also check last->first edge
+ */
+function ringCrossesAntimeridian(ring, considerClosure) {
+    const n = ring.length;
+    if (n < 2) return false;
+
+    const maxJump = 180;
+
+    for (let i = 1; i < n; i++) {
+        const d = Math.abs(ring[i][0] - ring[i - 1][0]);
+        if (d > maxJump) return true;
+    }
+
+    if (considerClosure) {
+        const dClose = Math.abs(ring[0][0] - ring[n - 1][0]);
+        if (dClose > maxJump) return true;
+    }
+
+    return false;
+}
+
+/**
+ * Mutates ring coords [lng,lat] so adjacent points differ by <= 180 deg.
+ * This “unwraps” longitude so the polygon is continuous across the antimeridian.
+ */
+function unwrapRingLongitudesInPlace(ring) {
+    for (let i = 1; i < ring.length; i++) {
+        const prev = ring[i - 1][0];
+        let lng = ring[i][0];
+
+        // Shift lng by +/-360 until it's closest to prev
+        while (lng - prev > 180) lng -= 360;
+        while (lng - prev < -180) lng += 360;
+
+        ring[i][0] = lng;
+    }
+}
+
 // A very small degree increment to fix degenerate bounding boxes
 const DEGENERATE_FIX_INCREMENT = 0.0001;
 const FULL_WRAP_THRESHOLD = 359.99; // Treat any spread > this as a full 360 wrap
@@ -306,6 +411,8 @@ map.on('moveend', function () {
     console.log(`New Zoom Level: ${newZoom.toFixed(2)}`);
     console.log(`sqkm in display: ` + sqkm);
     console.log(`get resolution: ` + h3res);
+    console.log("map polygon:");
+    console.log(viewportPolygon12(map));
 
     // You can call another function here to update UI elements, 
     // fetch new data, or update the URL hash.

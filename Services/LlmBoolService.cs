@@ -165,15 +165,30 @@ public sealed class LlmBoolService
             "  * clickSelects=true only when there are 2 or more views; otherwise false.\n\n" +
 
             "AST RULES:\n" +
-            "- Allowed node types ONLY: and, or, not, term, range, knn, exists.\n" +
+            "- Allowed node types ONLY: and, or, not, term, range, knn, exists, missing, contains.\n" +
             "- and/or nodes use: {\"type\":\"and\",\"children\":[...]}\n" +
             "- not node uses: {\"type\":\"not\",\"child\":{...}}\n" +
             "- term node uses: {\"type\":\"term\",\"field\":\"<field>\",\"value\":\"<string>\"}\n" +
             "- range node uses: {\"type\":\"range\",\"field\":\"<field>\",\"gte\":N,\"lte\":N,\"gt\":N,\"lt\":N} (omit unused)\n" +
             "- exists node uses: {\"type\":\"exists\",\"field\":\"<field>\"}\n" +
+            "- contains node uses: {\"type\":\"contains\",\"field\":\"<field>\",\"value\":\"<substring or prefixPattern>\"}\n" +
+            "- missing node uses: {\"type\":\"missing\",\"field\":\"<field>\"}\n" +
             "- Use exists when the prompt says a field exists/is present/has a value, e.g. \"only records where geopoint exists\" => {\"type\":\"exists\",\"field\":\"geopoint\"}.\n" +
+            "- Use contains when the prompt asks for substring matching such as \"contains\", \"has text\", \"includes\", \"mentions\".\n" +
             "- Do NOT approximate exists with term value \"*\".\n" +
+            "- Do NOT implement contains using term with \"*\".\n" +
             "- knn node uses: {\"type\":\"knn\",\"k\":N,\"numCandidates\":N,\"vector\":[...]} ONLY if user explicitly requests semantic similarity AND provides a vector.\n\n" +
+
+            "NAME CONTAINS RULES (collector field):\n" +
+            "- Use contains for name-like matching on the collector field.\n" +
+            "- If the user says \"starts with\", \"begins with\", \"prefix\", \"initial\", \"first letter\", or \"name starting with\", you MUST use a trailing wildcard prefix pattern in contains.value.\n" +
+            "  Example: \"collector contains a name that starts with L\" => {\"type\":\"contains\",\"field\":\"collector\",\"value\":\"l*\"}.\n" +
+            "  Example: \"starts with Le\" => {\"type\":\"contains\",\"field\":\"collector\",\"value\":\"le*\"}.\n" +
+            "- If the user says \"contains\" without a prefix intent, do NOT add a wildcard.\n" +
+            "  Example: \"collector contains Becklund\" => {\"type\":\"contains\",\"field\":\"collector\",\"value\":\"becklund\"}.\n" +
+            "- Only trailing '*' is permitted for prefix intent. Do NOT generate leading '*' or middle-wildcards (no \"*beck*\" and no \"be*ck\").\n" +
+            "- Single-letter collector queries intended as initials MUST use the trailing wildcard form (e.g., \"l*\"). Do NOT emit \"l\" for a starts-with/initial intent.\n" +
+            "- All contains values MUST be lowercase.\n\n" +
 
             "FIELD RULES:\n" +
             "- Use only valid field names: associatedsequences, barcodevalue, embedding_text, basisofrecord, bed, canonicalname, catalognumber, class, collectioncode, collectionid, collectionname, collector, commonname, commonnames, continent, coordinateuncertainty, country, countrycode, county, datasetid, datecollected, datemodified, dqs, earliestageorloweststage, earliesteonorlowesteonothem, earliestepochorlowestseries, earliesteraorlowesterathem, earliestperiodorlowestsystem, etag, eventdate, family, fieldnumber, flags, formation, genus, geologicalcontextid, geopoint, group, hasImage, hasMedia, highertaxon, highestbiostratigraphiczone, individualcount, infraspecificepithet, institutioncode, institutionid, institutionname, kingdom, latestageorhigheststage, latesteonorhighesteonothem, latestepochorhighestseries, latesteraorhighesterathem, latestperiodorhighestsystem, lithostratigraphicterms, locality, lowestbiostratigraphiczone, maxdepth, maxelevation, mediarecords, member, mindepth, minelevation, municipality, occurrenceid, order, phylum, recordids, recordnumber, recordset, scientificname, size, specificepithet, startdayofyear, stateprovince, taxonid, taxonomicstatus, taxonrank, typestatus, uuid, verbatimeventdate, verbatimlocality, version, waterbody .\n" +
@@ -211,7 +226,7 @@ public sealed class LlmBoolService
                 type = new
                 {
                     type = "string",
-                    @enum = new[] { "and", "or", "not", "term", "range", "knn" }
+                    @enum = new[] { "and", "or", "not", "term", "exists", "missing", "contains", "range", "knn" }
                 }
             }
         };

@@ -165,7 +165,7 @@ public sealed class LlmBoolService
             "  * clickSelects=true only when there are 2 or more views; otherwise false.\n\n" +
 
             "AST RULES:\n" +
-            "- Allowed node types ONLY: and, or, not, term, range, knn, exists, missing, contains.\n" +
+            "- Allowed node types ONLY: and, or, not, term, range, knn, exists, missing, contains, any_contains.\n" +
             "- and/or nodes use: {\"type\":\"and\",\"children\":[...]}\n" +
             "- not node uses: {\"type\":\"not\",\"child\":{...}}\n" +
             "- term node uses: {\"type\":\"term\",\"field\":\"<field>\",\"value\":\"<string>\"}\n" +
@@ -173,8 +173,11 @@ public sealed class LlmBoolService
             "- exists node uses: {\"type\":\"exists\",\"field\":\"<field>\"}\n" +
             "- contains node uses: {\"type\":\"contains\",\"field\":\"<field>\",\"value\":\"<substring or prefixPattern>\"}\n" +
             "- missing node uses: {\"type\":\"missing\",\"field\":\"<field>\"}\n" +
+            "- any_contains node uses: {\"type\":\"any_contains\",\"value\":\"<string>\",\"operator\":\"and\"|\"or\"} (operator optional; default and)\n" +
             "- Use exists when the prompt says a field exists/is present/has a value, e.g. \"only records where geopoint exists\" => {\"type\":\"exists\",\"field\":\"geopoint\"}.\n" +
-            "- Use contains when the prompt asks for substring matching such as \"contains\", \"has text\", \"includes\", \"mentions\".\n" +
+            "- Use contains when the prompt asks for substring matching in a specific field such as \"collector contains\", \"institution contains\", \"locality includes\".\n" +
+            "- Use any_contains when the prompt asks for searching across ALL fields / ANY field / \"search everything\" / \"find text anywhere\".\n" +
+            "  Example: \"find records where any field contains becky\" => {\"type\":\"any_contains\",\"value\":\"becky\"}.\n" +
             "- Do NOT approximate exists with term value \"*\".\n" +
             "- Do NOT implement contains using term with \"*\".\n" +
             "- knn node uses: {\"type\":\"knn\",\"k\":N,\"numCandidates\":N,\"vector\":[...]} ONLY if user explicitly requests semantic similarity AND provides a vector.\n\n" +
@@ -189,6 +192,13 @@ public sealed class LlmBoolService
             "- Only trailing '*' is permitted for prefix intent. Do NOT generate leading '*' or middle-wildcards (no \"*beck*\" and no \"be*ck\").\n" +
             "- Single-letter collector queries intended as initials MUST use the trailing wildcard form (e.g., \"l*\"). Do NOT emit \"l\" for a starts-with/initial intent.\n" +
             "- All contains values MUST be lowercase.\n\n" +
+
+            "ANY_CONTAINS RULES (search all fields):\n" +
+            "- Use any_contains ONLY when the user explicitly wants to search across ALL fields / ANY field / \"everywhere\" / \"search the whole record\".\n" +
+            "- any_contains searches ALL mapped fields (equivalent to fields=[\"*\"]).\n" +
+            "- any_contains.value MUST be at least 2 characters (avoid 1-character queries).\n" +
+            "- Prefer specific-field contains/term when the user names a field (e.g., \"collector contains\" => contains on collector, not any_contains).\n" +
+            "- All any_contains values MUST be lowercase.\n\n" +
 
             "FIELD RULES:\n" +
             "- Use only valid field names: associatedsequences, barcodevalue, embedding_text, basisofrecord, bed, canonicalname, catalognumber, class, collectioncode, collectionid, collectionname, collector, commonname, commonnames, continent, coordinateuncertainty, country, countrycode, county, datasetid, datecollected, datemodified, dqs, earliestageorloweststage, earliesteonorlowesteonothem, earliestepochorlowestseries, earliesteraorlowesterathem, earliestperiodorlowestsystem, etag, eventdate, family, fieldnumber, flags, formation, genus, geologicalcontextid, geopoint, group, hasImage, hasMedia, highertaxon, highestbiostratigraphiczone, individualcount, infraspecificepithet, institutioncode, institutionid, institutionname, kingdom, latestageorhigheststage, latesteonorhighesteonothem, latestepochorhighestseries, latesteraorhighesterathem, latestperiodorhighestsystem, lithostratigraphicterms, locality, lowestbiostratigraphiczone, maxdepth, maxelevation, mediarecords, member, mindepth, minelevation, municipality, occurrenceid, order, phylum, recordids, recordnumber, recordset, scientificname, size, specificepithet, startdayofyear, stateprovince, taxonid, taxonomicstatus, taxonrank, typestatus, uuid, verbatimeventdate, verbatimlocality, version, waterbody .\n" +

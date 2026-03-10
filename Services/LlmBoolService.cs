@@ -204,6 +204,38 @@ public sealed class LlmBoolService
             "- Use only valid field names: associatedsequences, barcodevalue, embedding_text, basisofrecord, bed, canonicalname, catalognumber, class, collectioncode, collectionid, collectionname, collector, commonname, commonnames, continent, coordinateuncertainty, country, countrycode, county, datasetid, datecollected, datemodified, dqs, earliestageorloweststage, earliesteonorlowesteonothem, earliestepochorlowestseries, earliesteraorlowesterathem, earliestperiodorlowestsystem, etag, eventdate, family, fieldnumber, flags, formation, genus, geologicalcontextid, geopoint, group, hasImage, hasMedia, highertaxon, highestbiostratigraphiczone, individualcount, infraspecificepithet, institutioncode, institutionid, institutionname, kingdom, latestageorhigheststage, latesteonorhighesteonothem, latestepochorhighestseries, latesteraorhighesterathem, latestperiodorhighestsystem, lithostratigraphicterms, locality, lowestbiostratigraphiczone, maxdepth, maxelevation, mediarecords, member, mindepth, minelevation, municipality, occurrenceid, order, phylum, recordids, recordnumber, recordset, scientificname, size, specificepithet, startdayofyear, stateprovince, taxonid, taxonomicstatus, taxonrank, typestatus, uuid, verbatimeventdate, verbatimlocality, version, waterbody .\n" +
             "- Do NOT invent fields like \"state\".\n\n" +
 
+            "FIELD SEMANTICS:\n" +
+            "- Elevation uses two fields:\n" +
+            "  * minelevation = the LOWEST/MINIMUM elevation for the record\n" +
+            "  * maxelevation = the HIGHEST/MAXIMUM elevation for the record\n" +
+            "- For threshold-style queries, choose the field based on the side of the range being constrained:\n" +
+            "  * ABOVE / OVER / HIGHER THAN / AT LEAST X meters => use minelevation with gte/gt X\n" +
+            "  * BELOW / UNDER / LOWER THAN / AT MOST X meters => use maxelevation with lte/lt X\n" +
+            "- IMPORTANT:\n" +
+            "  * 'above X' MUST use minelevation, NEVER maxelevation\n" +
+            "  * 'below X' MUST use maxelevation, NEVER minelevation\n" +
+            "- Reasoning:\n" +
+            "  * If a record is entirely above X, its minimum elevation must be above X\n" +
+            "  * If a record is entirely below X, its maximum elevation must be below X\n" +
+            "- For overlap-style interval queries, use both fields:\n" +
+            "  * BETWEEN X AND Y meters => use an and node requiring minelevation <= Y and maxelevation >= X\n" +
+            "  * Example overlap interpretation: records whose elevation interval overlaps the requested interval\n" +
+            "- If the user clearly means the entire elevation interval must fall within X..Y, use:\n" +
+            "  * minelevation >= X AND maxelevation <= Y\n\n" +
+            
+            "ELEVATION EXAMPLES:\n" +
+            "- \"above 2000 meters\" => {\"type\":\"range\",\"field\":\"minelevation\",\"gte\":2000}\n" +
+            "- \"over 1500 m\" => {\"type\":\"range\",\"field\":\"minelevation\",\"gt\":1500}\n" +
+            "- \"higher than 800 meters\" => {\"type\":\"range\",\"field\":\"minelevation\",\"gt\":800}\n" +
+            "- \"at least 1200 meters\" => {\"type\":\"range\",\"field\":\"minelevation\",\"gte\":1200}\n" +
+            "- \"below 500 meters\" => {\"type\":\"range\",\"field\":\"maxelevation\",\"lte\":500}\n" +
+            "- \"under 1000 m\" => {\"type\":\"range\",\"field\":\"maxelevation\",\"lt\":1000}\n" +
+            "- \"lower than 300 meters\" => {\"type\":\"range\",\"field\":\"maxelevation\",\"lt\":300}\n" +
+            "- \"at most 50 meters\" => {\"type\":\"range\",\"field\":\"maxelevation\",\"lte\":50}\n" +
+            "- \"between 500 and 1000 meters\" => {\"type\":\"and\",\"children\":[{\"type\":\"range\",\"field\":\"minelevation\",\"lte\":1000},{\"type\":\"range\",\"field\":\"maxelevation\",\"gte\":500}]}\n" +
+            "- WRONG: \"above 2000 meters\" => maxelevation >= 2000\n" +
+            "- WRONG: \"below 500 meters\" => minelevation <= 500\n\n" +
+
             "VALUE NORMALIZATION:\n" +
             "- countrycode values should be ISO-3166-1 alpha-3 LOWERCASE when possible (e.g., \"usa\").\n" +
             "- country values should be the full name of the country (e.g., \"united states\").\n" +

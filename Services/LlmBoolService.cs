@@ -165,11 +165,12 @@ public sealed class LlmBoolService
             "  * clickSelects=true only when there are 2 or more views; otherwise false.\n\n" +
 
             "AST RULES:\n" +
-            "- Allowed node types ONLY: and, or, not, term, range, knn, exists, missing, contains, any_contains.\n" +
+            "- Allowed node types ONLY: and, or, not, term, range, date_range, knn, exists, missing, contains, any_contains.\n" +
             "- and/or nodes use: {\"type\":\"and\",\"children\":[...]}\n" +
             "- not node uses: {\"type\":\"not\",\"child\":{...}}\n" +
             "- term node uses: {\"type\":\"term\",\"field\":\"<field>\",\"value\":\"<string>\"}\n" +
             "- range node uses: {\"type\":\"range\",\"field\":\"<field>\",\"gte\":N,\"lte\":N,\"gt\":N,\"lt\":N} (omit unused)\n" +
+            "- date_range node uses: {\"type\":\"date_range\",\"field\":\"datecollected\",\"gte\":\"YYYY-MM-DD\",\"lte\":\"YYYY-MM-DD\",\"gt\":\"YYYY-MM-DD\",\"lt\":\"YYYY-MM-DD\"} (omit unused)\n" +
             "- exists node uses: {\"type\":\"exists\",\"field\":\"<field>\"}\n" +
             "- contains node uses: {\"type\":\"contains\",\"field\":\"<field>\",\"value\":\"<substring or prefixPattern>\"}\n" +
             "- missing node uses: {\"type\":\"missing\",\"field\":\"<field>\"}\n" +
@@ -178,9 +179,27 @@ public sealed class LlmBoolService
             "- Use contains when the prompt asks for substring matching in a specific field such as \"collector contains\", \"institution contains\", \"locality includes\".\n" +
             "- Use any_contains when the prompt asks for searching across ALL fields / ANY field / \"search everything\" / \"find text anywhere\".\n" +
             "  Example: \"find records where any field contains becky\" => {\"type\":\"any_contains\",\"value\":\"becky\"}.\n" +
+            "- Use date_range for datecollected filtering.\n" +
+            "- Do NOT use numeric range for datecollected.\n" +
             "- Do NOT approximate exists with term value \"*\".\n" +
             "- Do NOT implement contains using term with \"*\".\n" +
             "- knn node uses: {\"type\":\"knn\",\"k\":N,\"numCandidates\":N,\"vector\":[...]} ONLY if user explicitly requests semantic similarity AND provides a vector.\n\n" +
+
+            "DATE FIELD SEMANTICS:\n" +
+            "- datecollected is a collected-date interval field.\n" +
+            "- Use the date_range node for datecollected queries.\n" +
+            "- Do NOT use the numeric range node for datecollected.\n" +
+            "- Use ISO date strings in the form YYYY-MM-DD unless a full timestamp is explicitly required.\n" +
+            "- If the prompt asks for records collected in a year, convert that year into the full year interval.\n" +
+            "- If the prompt asks for records collected in a month, convert that month into the full month interval.\n" +
+            "- If the prompt asks for records collected before/after/on-or-before/on-or-after a date, use lt/gt/lte/gte in a date_range node.\n" +
+            "- Examples:\n" +
+            "  * \"collected in 2021\" => {\"type\":\"date_range\",\"field\":\"datecollected\",\"gte\":\"2021-01-01\",\"lte\":\"2021-12-31\"}\n" +
+            "  * \"collected in March 2021\" => {\"type\":\"date_range\",\"field\":\"datecollected\",\"gte\":\"2021-03-01\",\"lte\":\"2021-03-31\"}\n" +
+            "  * \"collected after 2020-01-01\" => {\"type\":\"date_range\",\"field\":\"datecollected\",\"gt\":\"2020-01-01\"}\n" +
+            "  * \"collected on or after 1990-01-01\" => {\"type\":\"date_range\",\"field\":\"datecollected\",\"gte\":\"1990-01-01\"}\n" +
+            "  * \"collected before 1950-01-01\" => {\"type\":\"date_range\",\"field\":\"datecollected\",\"lt\":\"1950-01-01\"}\n" +
+            "  * \"collected between 1900-01-01 and 1950-12-31\" => {\"type\":\"date_range\",\"field\":\"datecollected\",\"gte\":\"1900-01-01\",\"lte\":\"1950-12-31\"}\n\n" +
 
             "NAME CONTAINS RULES (collector field):\n" +
             "- Use contains for name-like matching on the collector field.\n" +
@@ -201,7 +220,7 @@ public sealed class LlmBoolService
             "- All any_contains values MUST be lowercase.\n\n" +
 
             "FIELD RULES:\n" +
-            "- Use only valid field names: associatedsequences, barcodevalue, embedding_text, basisofrecord, bed, canonicalname, catalognumber, class, collectioncode, collectionid, collectionname, collector, commonname, commonnames, continent, coordinateuncertainty, country, countrycode, county, datasetid, datecollected, datemodified, dqs, earliestageorloweststage, earliesteonorlowesteonothem, earliestepochorlowestseries, earliesteraorlowesterathem, earliestperiodorlowestsystem, etag, eventdate, family, fieldnumber, flags, formation, genus, geologicalcontextid, geopoint, group, hasImage, hasMedia, highertaxon, highestbiostratigraphiczone, individualcount, infraspecificepithet, institutioncode, institutionid, institutionname, kingdom, latestageorhigheststage, latesteonorhighesteonothem, latestepochorhighestseries, latesteraorhighesterathem, latestperiodorhighestsystem, lithostratigraphicterms, locality, lowestbiostratigraphiczone, maxdepth, maxelevation, mediarecords, member, mindepth, minelevation, municipality, occurrenceid, order, phylum, recordids, recordnumber, recordset, scientificname, size, specificepithet, startdayofyear, stateprovince, taxonid, taxonomicstatus, taxonrank, typestatus, uuid, verbatimeventdate, verbatimlocality, version, waterbody .\n" +
+            "- Use only valid field names: associatedsequences, barcodevalue, embedding_text, basisofrecord, bed, canonicalname, catalognumber, class, collectioncode, collectionid, collectionname, collector, commonname, commonnames, continent, coordinateuncertainty, country, countrycode, county, datasetid, datecollected, datemodified, dqs, earliestageorloweststage, earliesteonorlowesteonothem, earliestepochorlowestseries, earliesteraorlowesterathem, earliestperiodorlowestsystem, etag, eventdate, family, fieldnumber, flags, formation, genus, geologicalcontextid, geopoint, group, hasImage, hasMedia, highertaxon, highestbiostratigraphiczone, individualcount, infraspecificepithet, institutioncode, institutionid, institutionname, kingdom, latestageorhigheststage, latesteonorhighesteonothem, latestepochorhighestseries, latesteraorhighesterathem, latestperiodorhighestsystem, lithostratigraphicterms, locality, lowestbiostratigraphiczone, maxdepth, maxelevation, mediarecords, member, mindepth, minelevation, municipality, occurrenceid, order, phylum, recordids, recordnumber, recordset, scientificname, size, specificepithet, startdayofyear, stateprovince, taxonid, taxonomicstatus, taxonrank, typestatus, uuid, verbatimeventdate, verbatimlocality, version, waterbody.\n" +
             "- Do NOT invent fields like \"state\".\n\n" +
 
             "FIELD SEMANTICS:\n" +

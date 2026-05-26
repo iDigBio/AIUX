@@ -886,7 +886,7 @@ async function getMediaMetadata(uuid) {
  * @param {string} elementId - The ID to be assigned to the img tag.
  * @returns {string} The formatted HTML string.
  */
-function getThumbnailHtml(uuid, elementId) {
+function getThumbnailHtml(uuid, sn, elementId) {
     const baseUrl = "https://api.idigbio.org/v2/media/";
     const thumbUrl = `${baseUrl}${uuid}?size=thumbnail`;
     const fullUrl = `${baseUrl}${uuid}?size=fullsize`;
@@ -894,10 +894,10 @@ function getThumbnailHtml(uuid, elementId) {
     return `
     <img 
       id="${elementId}"
-      class="rec img-thumbnail"
+      class="rec img-thumbnail clickable-thumb"
       src="${thumbUrl}" 
-      alt="iDigBio Media ${uuid}" 
-      style="max-height:160px; min-height:160px; object-fit: cover; cursor: pointer;" 
+      alt="image of ${sn}" 
+      style="max-height:160px; min-height:160px; object-fit: cover; cursor: pointer;"
       onclick="window.open('${fullUrl}', '_blank')"
       onerror="this.style.display='none'"
     />`.trim();
@@ -919,7 +919,8 @@ async function present(d, i) {
             kingdom: rec._source.kingdom,
             order: rec._source.order,
             phylum: rec._source.phylum,
-            scientificname: (rec._source.scientificname != null ? rec._source.scientificname.split(/[(,]+/)[0].trim() : ''),
+            scientificname: rec._source.indexData["dwc:scientificName"],
+            scientificnameauthorship: rec._source.indexData["dwc:scientificNameAuthorship"],
             specificepithet: rec._source.specificepithet
         };
 
@@ -928,7 +929,7 @@ async function present(d, i) {
         if (i != true) {
             // Records View
             markup += "<div class='row rec border-bottom' style='cursor: pointer' id='" + id + "'>";
-            markup += "<div class='col-3'><span>" + features[id].scientificname + "</span></div><div class='col-7'><span>" + features[id].family + " > " + features[id].order + " > " + features[id]["class"] + " > " + features[id].phylum + " > " + features[id].kingdom + "</span></div>";
+            markup += "<div class='col-4'><span><b><i>" + features[id].scientificname + "</i></b>" + (features[id].scientificnameauthorship !== undefined ? " " + features[id].scientificnameauthorship : "") + "</span></div><div class='col-6'><span>" + features[id].family + " > " + features[id].order + " > " + features[id]["class"] + " > " + features[id].phylum + " > " + features[id].kingdom + "</span></div>";
             markup += "<div class='col-2'><span>";
             if (rec._source.geopoint !== undefined) {
                 markup += "<i class='fa fa-map-marker text-secondary' aria-hidden='true'></i>&nbsp;";
@@ -950,7 +951,7 @@ async function present(d, i) {
                     //markup += "<img id='" + id + "' src='" + directApiUrl + "' class='img-thumbnail' style='max-height:160px; min-height:160px; object-fit: cover;' onerror='this.style.display=\"none\"' />";
 
                     // Add it to your webpage
-                    markup += getThumbnailHtml(element, id + "_" + index++);
+                    markup += getThumbnailHtml(element, features[id].scientificname, id + "_" + index++);
 
                     /*
                     const myResult = await getMediaMetadata(element);
@@ -975,6 +976,7 @@ async function present(d, i) {
                     }
                     */
                 }
+
             }
         }
     }
@@ -987,6 +989,7 @@ async function present(d, i) {
 
     // Inject markup and bind events
     $("#resultsDiv").html(markup);
+
 
     // Event bindings for the newly created elements
     $("div.rec").mouseenter(function (e) {
@@ -1573,6 +1576,7 @@ async function queryrun(q, _bbox, p) {
     }
 }
 
+
 function intersectBoundingBoxes(boxA, boxB) {
     // 1. Latitude Intersection (Standard)
     const top = Math.min(boxA.top_left.lat, boxB.top_left.lat);
@@ -1632,6 +1636,7 @@ async function promptrun(q) {
     }
 
     try {
+        console.log("running promptrun");
         const response = await fetch('/api/prompt-search', {
             method: 'POST',
             headers: {
@@ -1640,8 +1645,11 @@ async function promptrun(q) {
             body: JSON.stringify(body)
         });
 
+        console.log("after fetch");
+
         if (!response.ok) {
             const errorText = await response.text();
+            console.log(errorText);
             /*
             statusDiv.innerHTML =
                 `<div class="alert alert-danger">
@@ -1651,66 +1659,85 @@ async function promptrun(q) {
                              */
             return;
         }
+        console.log("no error");
 
-        const data = await response.json();
+        const rawText = await response.text();
+        console.log("raw response text: ", rawText);
+        let data;
+        try {
+            data = JSON.parse(rawText);
+        } catch (e) {
+            console.error("JSON parse failed:", e);
+            console.error("Response text was:", rawText);
+            return;
+        }
         //const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.aggregations.h3_grid.buckets);
         //const geojson = buildH3GeoJsonFromBuckets(h3info, data.aggregations.h3_grid.buckets);
         //const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.aggregations.h3_grid.buckets, h3info.center.lat, h3info.center.lon, 0.98);
+        console.log("got data");
+        console.log("data is: ");
+        console.log(data);
 
-        const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.results.aggregations.geohex.buckets);
-        const geojson = buildH3GeoJsonFromBuckets(h3info, data.results.aggregations.geohex.buckets);
-        if (geojson.features.length > 0) {
+        if (data.results?.aggregations != null) {
+            const h3info = getH3BoundingBoxDensityAndCenterFromBuckets(data.results.aggregations.geohex.buckets);
+            const geojson = buildH3GeoJsonFromBuckets(h3info, data.results.aggregations.geohex.buckets);
+            if (geojson.features.length > 0) {
 
-        }
-        const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.results.aggregations.geohex.buckets, h3info.center.lat, h3info.center.lon, 0.98);
+            }
+            const opensearchbbox = getCoverageBoundingBoxFromBuckets(data.results.aggregations.geohex.buckets, h3info.center.lat, h3info.center.lon, 0.98);
 
-        maxDensity = geojson.features
-            .filter(f => f.properties && f.properties.kind === 'cell')
-            .reduce((max, f) => {
-                const d = f.properties.docs_per_km2 || 0;
-                return d > max ? d : max;
-            }, 0);
+            maxDensity = geojson.features
+                .filter(f => f.properties && f.properties.kind === 'cell')
+                .reduce((max, f) => {
+                    const d = f.properties.docs_per_km2 || 0;
+                    return d > max ? d : max;
+                }, 0);
 
-        console.log(h3info);
-        console.log(geojson);
+            console.log(h3info);
+            console.log(geojson);
 
-        if (h3info.bbox == null) return;
+            if (h3info.bbox == null) return;
 
-        const bounds = [[opensearchbbox.bbox.bottom_right.lon, opensearchbbox.bbox.top_left.lat], [opensearchbbox.bbox.top_left.lon, opensearchbbox.bbox.bottom_right.lat]];
+            const bounds = [[opensearchbbox.bbox.bottom_right.lon, opensearchbbox.bbox.top_left.lat], [opensearchbbox.bbox.top_left.lon, opensearchbbox.bbox.bottom_right.lat]];
 
-        console.log(bounds);
+            console.log(bounds);
 
 
-        //denormalizeArray(geojson.features);
-        map.getSource('h3-cells').setData(geojson);
-        //console.log(map.getLayer('h3-fill'));
-        //map.setPaintProperty('h3-fill',fillPaint);
-        if (lastquery != q) {
-            if (Math.abs(opensearchbbox.bbox.bottom_right.lon - opensearchbbox.bbox.top_left.lon) > 160 || Math.abs(opensearchbbox.bbox.top_left.lat - opensearchbbox.bbox.bottom_right.lat) > 65) {
+            //denormalizeArray(geojson.features);
+            map.getSource('h3-cells').setData(geojson);
+            //console.log(map.getLayer('h3-fill'));
+            //map.setPaintProperty('h3-fill',fillPaint);
+            if (lastquery != q) {
+                if (Math.abs(opensearchbbox.bbox.bottom_right.lon - opensearchbbox.bbox.top_left.lon) > 160 || Math.abs(opensearchbbox.bbox.top_left.lat - opensearchbbox.bbox.bottom_right.lat) > 65) {
+                    map.flyTo({
+                        center: [h3info.center.lon, h3info.center.lat],
+                        zoom: 3
+                    });
+                }
+                else {
+                    map.fitBounds(bounds, {
+                        // Optional: Customize the animation and padding
+                        //padding: { top: 50, bottom: 50, left: 50, right: 50 }, // Add padding (in pixels)
+                        duration: 2000, // Animate over 2 seconds (2000ms)
+                        maxZoom: 14 // Don't zoom in closer than this level
+                    });
+                }
+            }
+            /*
+            
+            if (h3info.center.lat != null && p == 2 && lastquery != q) {
                 map.flyTo({
                     center: [h3info.center.lon, h3info.center.lat],
                     zoom: 3
                 });
+     
             }
-            else {
-                map.fitBounds(bounds, {
-                    // Optional: Customize the animation and padding
-                    //padding: { top: 50, bottom: 50, left: 50, right: 50 }, // Add padding (in pixels)
-                    duration: 2000, // Animate over 2 seconds (2000ms)
-                    maxZoom: 14 // Don't zoom in closer than this level
-                });
-            }
+            */
+
         }
-        /*
-        
-        if (h3info.center.lat != null && p == 2 && lastquery != q) {
-            map.flyTo({
-                center: [h3info.center.lon, h3info.center.lat],
-                zoom: 3
-            });
- 
+        else {
+            console.log("no map data?");
         }
-        */
 
         lastquery = {
             Query: JSON.parse(data.generatedQuery).query
@@ -1721,7 +1748,6 @@ async function promptrun(q) {
         console.log(lastquery);
 
         promptResults(data);
-        console.log(h3info);
 
         if (data.results.took == null) {
             console.trace('took is null');
@@ -1743,7 +1769,7 @@ async function promptrun(q) {
                             Request failed: ${escapeHtml(err.toString())}
                          </div>`;
                          */
-        console.log(err);
+        console.error("promptrun failed:", err);
     }
 }
 

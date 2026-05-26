@@ -203,7 +203,7 @@ public sealed class PromptSearchController : ControllerBase
                     Prompt = request.Prompt,
                     GeneratedQuery = null,
                     Results = null,
-                    LlmRawResponse = diagJson,
+                    //LlmRawResponse = diagJson,
                     Error = llmErr ?? attemptLog.Llm.ToolArgsJsonError ?? "LLM failed to produce valid tool arguments JSON."
                 });
             }
@@ -258,7 +258,7 @@ public sealed class PromptSearchController : ControllerBase
                     Prompt = request.Prompt,
                     GeneratedQuery = JsonSerializer.Serialize(generatedQueryElement), // or attemptLog.Llm.ToolArgsJson if your type is string
                     Results = lastResults,
-                    LlmRawResponse = diagJson,
+                    //LlmRawResponse = diagJson,
                     Error = null
                 });
             }
@@ -286,7 +286,7 @@ public sealed class PromptSearchController : ControllerBase
                 Prompt = request.Prompt,
                 GeneratedQuery = JsonSerializer.Serialize(lastEnvelope),
                 Results = lastResults,
-                LlmRawResponse = diagJson,
+                //LlmRawResponse = diagJson,
                 Error = "Max attempts reached without an accepted Boolean API request."
             });
         }

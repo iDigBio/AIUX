@@ -903,6 +903,76 @@ function getThumbnailHtml(uuid, sn, elementId) {
     />`.trim();
 }
 
+/**
+ * Normalizes a date using the 'gte' property of a range object.
+ * @param {Object|string} rawDateInput - The object containing { gte, lte } or a raw string.
+ * @param {string} outputFormat - The desired normalized format.
+ * @returns {Moment} - A Moment.js date object.
+ */
+function normalizeDate(rawDateInput, outputFormat = 'YYYY-MM-DD') {
+    // 1. Handle empty, null, or undefined values safely
+    if (!rawDateInput) {
+        return moment.invalid();
+    }
+
+    let dateStr = '';
+
+    // 2. Check if the input is an object containing the 'gte' property
+    if (typeof rawDateInput === 'object' && rawDateInput !== null) {
+        // Fallback to 'lte' if 'gte' is missing, otherwise stringify
+        dateStr = rawDateInput.gte ? String(rawDateInput.gte).trim() : (rawDateInput.lte ? String(rawDateInput.lte).trim() : '');
+    } else {
+        // If it's already a string/number, handle it normally
+        dateStr = String(rawDateInput).trim();
+    }
+
+    // If no usable string was extracted, fail early
+    if (!dateStr) {
+        return moment.invalid();
+    }
+
+    // --- PREPROCESSING FOR SPECIAL FORMATS ---
+
+    // A. Handle Date Ranges separated by slashes (if still present in gte)
+    if (dateStr.includes('/')) {
+        dateStr = dateStr.split('/')[0];
+    }
+
+    // B. Handle "Zeroed" Fuzzy Dates (e.g., "1986-12-00")
+    if (dateStr.endsWith('-00')) {
+        dateStr = dateStr.replace('-00', '-01');
+    }
+
+    // --- PARSING STATE ---
+
+    // Added ISO_8601 to safely catch standard JSON timestamp formats like "1987-08-21T00:00:00"
+    const knownFormats = [
+        moment.ISO_8601,
+        "YYYY-MM-DD",
+        "D/M/YYYY",
+        "MM/DD/YYYY",
+        "DD-MM-YYYY",
+        "YYYY-MM",
+        "YYYY",
+        "YYYY/MM/DD",
+        "X"
+    ];
+
+    // Try strict parsing first
+    let parsedDate = moment(dateStr, knownFormats, true);
+
+    // Loose fallback if strict parsing misses anything
+    if (!parsedDate.isValid()) {
+        parsedDate = moment(dateStr);
+    }
+
+    if (!parsedDate.isValid()) {
+        console.log("COULD NOT PARSE DATE:", rawDateInput);
+    }
+
+    return parsedDate;
+}
+
 async function present(d, i) {
     var markup = "";
     if (d == undefined) return;
@@ -913,7 +983,7 @@ async function present(d, i) {
             geometry: rec._source.geopoint,
             basisofrecord: rec._source.basisofrecord,
             "class": rec._source["class"],
-            datecollected: new Date(rec._source.datecollected),
+            datecollected: normalizeDate(rec._source.datecollected),
             family: rec._source.family,
             genus: rec._source.genus,
             kingdom: rec._source.kingdom,
@@ -938,7 +1008,9 @@ async function present(d, i) {
                 markup += "<i class='fas fa-images text-secondary' aria-hidden='true'></i>&nbsp;";
             }
             markup += "</span></div>";
-            markup += "<div class='col-6'><span>" + features[id].basisofrecord + " (" + moment(features[id].datecollected).format('YYYY MMM') + ")</span></div><div class='col-6'></div></div>";
+            //markup += "<div class='col-6'><span>" + features[id].basisofrecord + " <strong><em><small>" + ((moment.isMoment(features[id].datecollected) && features[id].datecollected.isValid()) ? features[id].datecollected.format('LL') : "INVALID DATE") + "</small></em></strong></span></div><div class='col-6'></div></div>";
+            markup += "<div class='col-6'><span>" + features[id].basisofrecord + " <strong><em><small>(" + features[id].datecollected.format('LL') + ")</small></em></strong></span></div><div class='col-6'></div></div>";
+            //console.log('EVENT DATE ' + features[id].datecollected.format('LL'));
         } else {
             // Images View
             // ... inside the 'else' block of your present function ...
